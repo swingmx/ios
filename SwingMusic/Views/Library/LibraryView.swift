@@ -69,22 +69,6 @@ struct LibraryView: View {
                     }
                 }
 
-                if !state.recentAdded.isEmpty {
-                    Section(header: Text("Recently Added")) {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(alignment: .top, spacing: 14) {
-                                ForEach(Array(state.recentAdded.enumerated()), id: \.offset) { _, a in
-                                    NavigationLink(value: a) { AlbumCard(album: a, size: 130) }
-                                        .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 6)
-                        }
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                    }
-                }
             }
             .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 100) }
             .listRowBackground(Color(.secondarySystemGroupedBackground))
@@ -151,7 +135,6 @@ struct LibraryView: View {
             await state.loadAlbums()
             await state.loadArtists()
             await state.loadPlaylists()
-            if state.recentAdded.isEmpty { await state.loadHome() }
         }
     }
 

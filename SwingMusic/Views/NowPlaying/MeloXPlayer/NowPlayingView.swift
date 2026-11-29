@@ -484,7 +484,11 @@ struct NowPlayingView: View {
                     )
                     .contentShape(.rect)
                     .onTapGesture {
-                        guard page != .artwork else { return }
+                        if page == .artwork {
+                            guard let t = AudioPlayer.shared.current else { return }
+                            appState.navigationTarget = .album(Album(stub: t.albumhash, title: t.album, image: t.image, date: t.date, albumartists: t.albumartists))
+                            return
+                        }
                         withAnimation(
                             accessibilityReduceMotion
                                 ? nil
@@ -497,7 +501,7 @@ struct NowPlayingView: View {
                         }
                     }
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityLabel("Back to artwork")
+                    .accessibilityLabel(page == .artwork ? "Open album" : "Back to artwork")
                     .position(
                         x: frame.midX + Self.portraitHorizontalPadding,
                         y: frame.midY
@@ -508,7 +512,6 @@ struct NowPlayingView: View {
                             : .smooth(duration: 0.48),
                         value: isPortraitArtworkExpanded
                     )
-                    .allowsHitTesting(page != .artwork)
                     .clipShape(QueueListClip(active: page == .queue))
                 }
             }

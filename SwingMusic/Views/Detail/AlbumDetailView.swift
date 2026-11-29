@@ -16,6 +16,7 @@ struct AlbumDetailView: View {
     private var tracks: [Track] { detail?.tracks ?? [] }
 
     var body: some View {
+        let _ = Self._printChanges()
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 0) {
                 header

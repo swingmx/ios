@@ -72,6 +72,8 @@ struct HomeView: View {
         .task {
             await state.loadHomeSections()
             didLoad = true
+            await state.loadPlaylists()
+            state.prefetchPlaylistImages()
         }
     }
 

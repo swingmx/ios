@@ -165,10 +165,8 @@ struct TrackRow: View {
             Image(systemName: "arrow.down.circle.dotted")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
-        case .downloading(let progress):
-            DownloadRing(progress: progress)
-                .frame(width: 10, height: 10)
-                .animation(.linear(duration: 0.2), value: progress)
+        case .downloading:
+            TrackDownloadRing(hash: track.trackhash)
         case .failed:
             Image(systemName: "exclamationmark.circle.fill")
                 .font(.system(size: 10))
@@ -180,6 +178,18 @@ struct TrackRow: View {
                     .foregroundStyle(.blue)
             }
         }
+    }
+}
+
+private struct TrackDownloadRing: View {
+    let hash: String
+    @ObservedObject private var store = DownloadProgress.shared
+
+    var body: some View {
+        let progress = store.values[hash] ?? 0
+        DownloadRing(progress: progress)
+            .frame(width: 10, height: 10)
+            .animation(.linear(duration: 0.2), value: progress)
     }
 }
 
@@ -228,8 +238,17 @@ struct TrackMenuItems: View {
         Divider()
         if DownloadManager.shared.isDownloaded(track) {
             Button(role: .destructive) { DownloadManager.shared.removeDownload(track) } label: { Label("Remove Download", systemImage: "trash") }
+        } else if isDownloading {
+            Button(role: .destructive) { DownloadManager.shared.cancel(track) } label: { Label("Cancel Download", systemImage: "xmark.circle") }
         } else {
             Button { DownloadManager.shared.download(track) } label: { Label("Download", systemImage: "arrow.down.circle") }
+        }
+    }
+
+    private var isDownloading: Bool {
+        switch DownloadManager.shared.downloads[track.trackhash] {
+        case .queued, .downloading: true
+        default: false
         }
     }
 

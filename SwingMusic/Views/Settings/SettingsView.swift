@@ -2,7 +2,6 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppState.self) var state
-    @AppStorage("albumArtTapAction") private var albumArtTapAction = "album"
     @AppStorage("musixmatchWordByWord") private var musixmatchWordByWord = true
     @AppStorage(Net.allowInsecureTLSKey) private var allowInsecureTLS = false
     @AppStorage(ShakeToReport.key) private var shakeToReport = false
@@ -105,18 +104,6 @@ struct SettingsView: View {
                             .foregroundStyle(.blue)
                             .frame(width: 28)
                         Text("Crossfade")
-                    }
-                }
-
-                Picker(selection: $albumArtTapAction) {
-                    Text("Open Album").tag("album")
-                    Text("Show Lyrics").tag("lyrics")
-                } label: {
-                    HStack {
-                        Image(systemName: "hand.tap")
-                            .foregroundStyle(.blue)
-                            .frame(width: 28)
-                        Text("Tap Artwork")
                     }
                 }
 

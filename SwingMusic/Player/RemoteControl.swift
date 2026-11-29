@@ -386,7 +386,9 @@ final class RemoteControl: ObservableObject {
         pending = [:]
         heldCatchUp = false
         idleSeconds = s.idleSeconds ?? 0
-        if player.queue.indices.contains(player.index), playingHere || s.queue.items.isEmpty || newer {
+        let yields = Self.busyElsewhere(active: s.activeDeviceID, reachable: s.activeReachable ?? false,
+                                        playing: s.playhead.playing, loading: s.playhead.loading ?? false, device: deviceID)
+        if player.queue.indices.contains(player.index), !yields, playingHere || s.queue.items.isEmpty || newer {
             devices = s.devices
             activeDeviceID = deviceID; activeHostID = deviceID
             activeReachable = true
@@ -400,6 +402,12 @@ final class RemoteControl: ObservableObject {
         Log.info("remote", "sync: pulling server queue (v\(s.version))")
         apply(s)
         if isActive { await activate(s.playhead, play: false) }
+    }
+
+    // Whether another device holds the session and is playing, so a phone that reconnects while playing its
+    // own queue gives way instead of pushing it. The server refuses such a push for the same reason.
+    nonisolated static func busyElsewhere(active: String?, reachable: Bool, playing: Bool, loading: Bool, device: String) -> Bool {
+        reachable && active != nil && active != device && (playing || loading)
     }
 
     private func apply(_ s: State) {

@@ -437,6 +437,15 @@ final class AppState {
         favArtists.append(contentsOf: page.artists.filter { !existing.contains($0.artisthash) })
     }
 
+    func prefetchPlaylistImages() {
+        let cell = PlaylistImageGrid.thumbnailSizes(forCell: 22, scale: UITraitCollection.current.displayScale).first ?? "small"
+        let urls = allPlaylists.flatMap { pl -> [URL] in
+            if let img = pl.customImage { return API.shared.playlistImg(img).map { [$0] } ?? [] }
+            return (pl.images ?? []).prefix(4).compactMap { $0.image.flatMap { API.shared.img($0, size: cell) } }
+        }
+        ImageDiskCache.prefetch(urls, token: API.shared.token)
+    }
+
     func loadPlaylists() async {
         do {
             let res = try await API.shared.playlists()

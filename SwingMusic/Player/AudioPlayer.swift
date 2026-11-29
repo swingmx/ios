@@ -449,23 +449,35 @@ final class AudioPlayer: ObservableObject {
         shuffle.toggle()
         UISelectionFeedbackGenerator().selectionChanged()
         if isController, !shuffle { return rc.unshuffle() }
-        applyShuffleToUpcoming()
+        if queue.indices.contains(index) {
+            let toggled = Self.toggledShuffle(queue: queue, index: index, base: baseOrder, on: shuffle)
+            queue = toggled.queue
+            index = toggled.index
+        }
         rc.reordered(from: old)
     }
 
-    private func applyShuffleToUpcoming() {
-        guard !queue.isEmpty, queue.indices.contains(index) else { return }
-        let head = Array(queue[0...index])
-        let playedHashes = Set(head.map { $0.trackhash })
-        let upcoming = Array(queue[(index + 1)...])
-        if shuffle {
-            queue = head + SmartShuffle.shuffle(upcoming)
-        } else {
-            let baseSet = Set(baseOrder.map { $0.trackhash })
-            let restored = baseOrder.filter { !playedHashes.contains($0.trackhash) }
-            let extras = upcoming.filter { !baseSet.contains($0.trackhash) }
-            queue = head + restored + extras
+    // The queue after shuffle is switched. On: the playing track first, every other track shuffled behind
+    // it. Off: the order from before the shuffle, with tracks queued since at the end.
+    nonisolated static func toggledShuffle(queue: [Track], index: Int, base: [Track], on: Bool)
+        -> (queue: [Track], index: Int) {
+        if on {
+            var rest = queue
+            let current = rest.remove(at: index)
+            return ([current] + SmartShuffle.shuffle(rest), 0)
         }
+        // queue positions by trackhash, so a track queued twice is restored twice and a removed one not at all
+        var pool = [String: [Int]]()
+        for (i, t) in queue.enumerated() { pool[t.trackhash, default: []].append(i) }
+        var order: [Int] = []
+        for t in base {
+            guard let i = pool[t.trackhash]?.first else { continue }
+            pool[t.trackhash]?.removeFirst()
+            order.append(i)
+        }
+        let placed = Set(order)
+        order += queue.indices.filter { !placed.contains($0) }
+        return (order.map { queue[$0] }, order.firstIndex(of: index) ?? 0)
     }
 
     private func reshuffleForNewRound() {

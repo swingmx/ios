@@ -88,4 +88,17 @@ struct RemoteQueueOpsTests {
         #expect(RemoteControl.applying([["type": "move", "uid": "zz", "after": NSNull()]], to: uids, queue) == nil)
         #expect(RemoteControl.applying([["type": "order", "uids": ["u1"], "shuffled": true]], to: uids, queue) == nil)
     }
+
+    @Test func aReconnectingDeviceGivesWayOnlyToAnotherReachableDeviceThatIsPlayingOrLoading() {
+        func busy(_ active: String?, _ reachable: Bool, _ playing: Bool, _ loading: Bool = false) -> Bool {
+            RemoteControl.busyElsewhere(active: active, reachable: reachable, playing: playing, loading: loading, device: "phone")
+        }
+
+        #expect(busy("web", true, true))
+        #expect(busy("web", true, false, true))
+        #expect(!busy("phone", true, true))
+        #expect(!busy("web", true, false))
+        #expect(!busy("web", false, true))
+        #expect(!busy(nil, false, false))
+    }
 }
