@@ -34,8 +34,8 @@ struct ArtistDetailView: View {
                     }
 
                     // Saved stats are frozen at download time, so they are only shown live.
-                    if !isOfflineCopy, let stats = d.stats, !stats.isEmpty {
-                        StatsRow(stats: stats, color: d.artist.color)
+                    if !isOfflineCopy, let listening = d.listening {
+                        StatsRow(listening: listening, color: d.artist.color)
                     }
 
                     ArtistAboutSection(artistName: d.artist.name, hint: d.tracks.first?.title)

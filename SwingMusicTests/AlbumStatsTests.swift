@@ -3,40 +3,54 @@ import Testing
 @testable import Swing_Music_Client
 
 struct AlbumStatsTests {
-    // Shaped like POST /album: the stats list is the artist's without the top album, plus completeness.
     private let response = Data("""
     {
       "info": {"albumhash": "al1", "title": "Help!", "image": "al1.webp", "color": "rgb(200, 150, 100)"},
       "tracks": [{"trackhash": "t1", "title": "Help!", "albumhash": "al1"}],
-      "stats": [
-        {"cssclass": "play_duration", "text": "listened all time", "value": "3 hours"},
-        {"cssclass": "played", "text": "never played", "value": "2/14 tracks"},
-        {"cssclass": "toptrack", "text": "top track (1 hour listened)", "value": "Help!", "image": "al1.webp"},
-        {"cssclass": "completeness", "text": "14/14 tracks available", "value": "100% complete"}
-      ]
+      "listening": {"playduration": 10800, "playcount": 42, "lastplayed": 1700000000, "lastplayed_ago": "2 days ago",
+                    "rank": {"position": 1, "total": 73, "of": "albums"},
+                    "top_track": {"trackhash": "t1", "title": "Help!", "image": "al1.webp", "playduration": 3600}}
     }
     """.utf8)
 
-    @Test func albumStatsAreReadInTheServersOrder() throws {
-        let detail = try JSONDecoder().decode(AlbumDetail.self, from: response)
+    @Test func albumListeningDecodes() throws {
+        let listening = try #require(try JSONDecoder().decode(AlbumDetail.self, from: response).listening)
 
-        #expect(detail.stats?.map(\.cssclass) == ["play_duration", "played", "toptrack", "completeness"])
-        #expect(detail.stats?.last?.value == "100% complete")
-        #expect(detail.stats?[2].image == "al1.webp")
+        #expect(listening.playduration == 10800)
+        #expect(listening.playcount == 42)
+        #expect(listening.lastplayedAgo == "2 days ago")
+        #expect(listening.rank == Listening.Rank(position: 1, total: 73, of: "albums"))
+        #expect(listening.topTrack?.image == "al1.webp")
+        #expect(listening.topAlbum == nil)
     }
 
-    @Test func albumsWithoutStatsStillDecode() throws {
+    @Test func unrankedAndUnplayedAlbumsStillDecode() throws {
+        let json = Data(#"""
+        {"info": {"albumhash": "al1", "title": "Help!", "image": "al1.webp"}, "tracks": [],
+         "listening": {"playduration": 0, "playcount": 0, "lastplayed": 0, "lastplayed_ago": null, "rank": null, "top_track": null}}
+        """#.utf8)
+        let listening = try #require(try JSONDecoder().decode(AlbumDetail.self, from: json).listening)
+
+        #expect(listening.rank == nil)
+        #expect(listening.topTrack == nil)
+        #expect(listening.lastplayedAgo == nil)
+    }
+
+    @Test func albumsWithoutListeningStillDecode() throws {
         let json = Data(#"{"info": {"albumhash": "al1", "title": "Help!", "image": "al1.webp"}, "tracks": []}"#.utf8)
 
-        #expect(try JSONDecoder().decode(AlbumDetail.self, from: json).stats == nil)
+        #expect(try JSONDecoder().decode(AlbumDetail.self, from: json).listening == nil)
     }
 
-    @Test func everyStatKindHasItsOwnIcon() {
-        let icons = ["play_duration", "played", "toptrack", "topalbum", "completeness"].map(StatsRow.icon)
+    @Test func playCountsArePluralised() {
+        #expect(StatsRow.plays(1) == "1 play")
+        #expect(StatsRow.plays(42) == "42 plays")
+    }
 
-        #expect(Set(icons).count == icons.count)
-        #expect(StatsRow.icon("completeness") == "checkmark.circle.fill")
-        #expect(StatsRow.icon("something-new") == "chart.bar.fill")
+    @Test func listeningTimeReadsFromZeroUp() {
+        #expect(StatsRow.time(0) == "0 minutes")
+        #expect(StatsRow.time(90) == "1 minute")
+        #expect(StatsRow.time(4049) == "1 hr 7 min")
     }
 
     // MARK: Favorites and queueing

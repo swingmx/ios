@@ -40,8 +40,8 @@ struct AlbumDetailView: View {
                                 .padding(.top, 28)
                         }
                         // Saved stats are frozen at download time, so they are only shown live.
-                        if let stats = d.stats, !stats.isEmpty {
-                            StatsRow(stats: stats, color: d.info.color)
+                        if let listening = d.listening {
+                            StatsRow(listening: listening, color: d.info.color)
                                 .padding(.top, 28)
                         }
                         if !similar.isEmpty {

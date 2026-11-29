@@ -297,15 +297,14 @@ struct Playlist: Codable, Identifiable, Hashable {
 struct AlbumDetail: Codable {
     let info: Album
     let tracks: [Track]
-    // Same shape as the artist's, minus the top album and plus how complete the album is.
-    var stats: [ArtistStat]? = nil
+    var listening: Listening? = nil
     // The same album's other editions by the same artist, as cards.
     var otherVersions: [Album]? = nil
     // Each album artist's other albums, keyed by artist hash.
     var moreFrom: [String: [Album]]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case info, tracks, stats
+        case info, tracks, listening
         case otherVersions = "other_versions"
         case moreFrom = "more_from"
     }
@@ -327,7 +326,7 @@ extension AlbumDetail {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         info = try c.decode(Album.self, forKey: .info)
         tracks = try c.decode([Track].self, forKey: .tracks)
-        stats = try c.decodeIfPresent([ArtistStat].self, forKey: .stats)
+        listening = try? c.decodeIfPresent(Listening.self, forKey: .listening)
         otherVersions = (try? c.decodeIfPresent([LossyAlbum].self, forKey: .otherVersions))?.compactMap(\.album)
         moreFrom = (try? c.decodeIfPresent([String: [LossyAlbum]].self, forKey: .moreFrom))?
             .mapValues { $0.compactMap(\.album) }
@@ -367,25 +366,46 @@ enum AlbumVersions {
     }
 }
 
-struct ArtistStat: Codable, Hashable {
-    let cssclass: String
-    let value: String
-    let text: String
-    let image: String?
+struct Listening: Codable, Hashable {
+    let playduration: Int
+    let playcount: Int
+    let lastplayedAgo: String?
+    let rank: Rank?
+    let topAlbum: Top?
+    let topTrack: Top?
+
+    struct Rank: Codable, Hashable {
+        let position: Int
+        let total: Int
+        let of: String
+    }
+
+    struct Top: Codable, Hashable {
+        let title: String
+        let image: String?
+        let playduration: Int
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case playduration, playcount, rank
+        case lastplayedAgo = "lastplayed_ago"
+        case topAlbum = "top_album"
+        case topTrack = "top_track"
+    }
 }
 
 struct ArtistDetail: Decodable {
     let artist: Artist
     let tracks: [Track]
-    let stats: [ArtistStat]?
+    let listening: Listening?
     let albumSections: [ArtistAlbumSection]
 
-    enum CodingKeys: String, CodingKey { case artist, tracks, stats, albums }
+    enum CodingKeys: String, CodingKey { case artist, tracks, listening, albums }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         artist = try c.decode(Artist.self, forKey: .artist)
         tracks = (try? c.decode([Track].self, forKey: .tracks)) ?? []
-        stats = try? c.decode([ArtistStat].self, forKey: .stats)
+        listening = try? c.decode(Listening.self, forKey: .listening)
         let artisthash = artist.artisthash
         albumSections = ((try? c.decode(ArtistAlbumGroups.self, forKey: .albums))?.sections ?? []).map {
             ArtistAlbumSection(title: $0.title, albums: $0.albums, artisthash: artisthash)
