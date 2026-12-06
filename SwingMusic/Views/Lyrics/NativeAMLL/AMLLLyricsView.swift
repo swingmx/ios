@@ -417,6 +417,12 @@ private final class AMLLLineNode {
         }
     }
 
+    // Start of the word under a point in this line's layer, once the line is built.
+    func wordStart(at p: CGPoint) -> Double? {
+        syllables.filter { $0.layer.frame.contains(p) }
+            .min { abs($0.layer.frame.midX - p.x) < abs($1.layer.frame.midX - p.x) }?.start
+    }
+
     private func edge(at t: Double) -> CGFloat {
         var e = -fadeWidth / 2
         for (j, s) in syllables.enumerated() {
@@ -1285,7 +1291,8 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
                 scrollResetWork?.cancel()
                 isUserScrolling = false
                 scrollOffset = 0
-                player.seek(max(0, grp.start))
+                let word = grp.main.wordStart(at: grp.main.layer.convert(g.location(in: self), from: layer))
+                player.seek(max(0, word ?? grp.start))
                 return
             }
         }
@@ -1375,7 +1382,9 @@ struct NativeAMLLLyricsView: View {
     }
 
     private func applyFallback() {
-        guard engine.state == .empty, let id = AudioPlayer.shared.current?.id else { return }
+        guard engine.state == .empty, let track = AudioPlayer.shared.current,
+              appState.lyricsTrackHash == track.trackhash else { return }
+        let id = track.id
         engine.useFallback(appLyrics, trackID: id)
     }
 
@@ -1423,8 +1432,7 @@ struct NativeAMLLLyricsView: View {
                 engine.reset()
             }
         }
-        // The app's own search (server, lrclib, Musixmatch) only runs as the fallback: when the
-        // word-by-word search finds nothing, or is still going after fallbackDelay.
+        // The engine has no source of its own: `.empty` means the server's lyrics are wanted.
         .task(id: Request(trackID: trackID, active: wanted, engineState: engine.state)) {
             guard wanted, let t = AudioPlayer.shared.current, t.id == trackID else { return }
             switch engine.state {

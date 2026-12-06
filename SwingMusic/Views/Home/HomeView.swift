@@ -271,6 +271,9 @@ struct HomeView: View {
         case .playlist(let pl):
             NavigationLink(value: pl) { PlaylistCard(playlist: pl, kind: kind) }
                 .buttonStyle(PressableCardStyle())
+        case .collection(let c):
+            NavigationLink(value: c) { CollectionCard(collection: c, kind: kind) }
+                .buttonStyle(PressableCardStyle())
         case .track(let t):
             Button { playTrack(t, from: [t], section: section) } label: { TrackCard(track: t, kind: kind) }
             .buttonStyle(PressableCardStyle())

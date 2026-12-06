@@ -236,6 +236,7 @@ struct NowPlayingSourceHeader: View {
         case .folder(let p): .folder(Folder(path: p, name: name))
         case .playlist(let id): .playlist(Playlist(stub: id, name: name, image: nil))
         case .mix(let id, let sourcehash): .mix(Mix(stub: id, title: name, image: "", sourcehash: sourcehash))
+        case .collection(let id): Int(id).map { .collection(MusicCollection(id: $0, name: name, image: nil)) }
         default: nil
         }
     }

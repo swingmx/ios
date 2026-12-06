@@ -41,6 +41,7 @@ extension View {
             .navigationDestination(for: Playlist.self) {
                 PlaylistDetailView(id: $0.id, name: $0.name, playlist: $0).zoomTransition("playlist-\($0.id)", in: ns)
             }
+            .navigationDestination(for: MusicCollection.self) { CollectionDetailView(collection: $0) }
             .navigationDestination(for: Folder.self) { FolderBrowserView(path: $0.path, title: $0.name) }
             .navigationDestination(for: Mix.self) {
                 MixDetailView(mix: $0).zoomTransition("mix-\($0.id)", in: ns)
@@ -168,6 +169,21 @@ struct PlaylistCard: View {
     }
 }
 
+struct CollectionCard: View {
+    let collection: MusicCollection
+    var size: CGFloat = 150
+    var kind: CardKind? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Img(url: collection.image.flatMap(API.shared.collectionImg), radius: 12)
+                .frame(width: size, height: size)
+            CardCaption(kind: kind, title: collection.name, subtitle: collection.countText)
+        }
+        .frame(width: size, alignment: .leading)
+    }
+}
+
 struct CardCaption: View {
     var kind: CardKind? = nil
     let title: String
@@ -211,7 +227,7 @@ struct CardKind: View, Equatable {
         case .folder: .teal
         case .playlist, .favorites, .library: .green
         case .mix: .brown
-        case .artist: .purple
+        case .artist, .collection: .purple
         }
     }
 

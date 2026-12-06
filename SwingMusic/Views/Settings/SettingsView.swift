@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppState.self) var state
-    @AppStorage("musixmatchWordByWord") private var musixmatchWordByWord = true
+    @AppStorage(preferWordByWordKey) private var preferWordByWord = false
     @AppStorage(Net.allowInsecureTLSKey) private var allowInsecureTLS = false
     @AppStorage(ShakeToReport.key) private var shakeToReport = false
     // Mirrors of the player's settings: the player itself changes 20 times a second, too often to observe here.
@@ -107,17 +107,12 @@ struct SettingsView: View {
                     }
                 }
 
-                Toggle(isOn: $musixmatchWordByWord) {
+                Toggle(isOn: $preferWordByWord) {
                     HStack {
                         Image(systemName: "text.word.spacing")
                             .foregroundStyle(.blue)
                             .frame(width: 28)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Word-by-Word Lyrics")
-                            Text("Fetches word timings from Musixmatch when the server has none.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        Text("Prefer Word-by-Word Lyrics")
                     }
                 }
                 .tint(.green)

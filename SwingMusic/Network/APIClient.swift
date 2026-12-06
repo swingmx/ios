@@ -108,6 +108,11 @@ final class API {
         mediaImageURL(kind: "playlist", path: path, size: "")
     }
 
+    // Collection covers are served at one size only.
+    func collectionImg(_ path: String) -> URL? {
+        mediaImageURL(kind: "collection", path: path, size: "")
+    }
+
     func userImg(_ path: String) -> URL? {
         mediaImageURL(kind: "user", path: path, size: "")
     }

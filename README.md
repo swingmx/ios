@@ -29,7 +29,6 @@ Below is a list of the currently implemented features:
 
 **Lyrics**
 - Word-by-word synced lyrics with background vocals
-- Lyrics fetched in the app, also when you're away from home
 - Synced line-by-line lyrics as fallback
 - Songwriter credits
 

@@ -94,6 +94,7 @@ struct ContentView: View {
         case .folder(let f): f
         case .playlist(let p): p
         case .mix(let m): m
+        case .collection(let c): c
         }
         switch state.tab {
         case .home: state.homePath.append(value)

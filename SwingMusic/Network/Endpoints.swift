@@ -85,6 +85,16 @@ extension API {
         try await get("/playlists/\(id)", q: ["limit": "500"])
     }
 
+    func collection(_ id: Int) async throws -> CollectionDetail {
+        try await get("/collections/\(id)")
+    }
+
+    func collectionTracks(_ id: Int) async throws -> [Track] {
+        struct R: Decodable { let tracks: [Track] }
+        let r: R = try await get("/collections/\(id)/tracks")
+        return r.tracks
+    }
+
     func addTrackToPlaylist(_ id: String, hash: String) async throws {
         struct B: Encodable { let itemhash: String; let itemtype = "tracks" }
         struct E: Decodable {}
@@ -113,42 +123,16 @@ extension API {
         return data
     }
 
-    func fetchLyricsFromServer(hash: String, title: String, artist: String, album: String, path: String) async throws -> LyricsResponse {
+    func fetchLyricsFromServer(hash: String, title: String, artist: String, album: String, path: String, wbw: Bool = false) async throws -> LyricsResponse {
         struct B: Encodable {
             let trackhash: String
             let title: String
             let artist: String
             let album: String
             let filepath: String
+            let wbw: Bool
         }
-        return try await post("/plugins/lyrics/search", body: B(trackhash: hash, title: title, artist: artist, album: album, filepath: path))
-    }
-
-    func fallbackLyrics(artist: String, title: String, album: String, duration: Int?) async throws -> LyricsResponse {
-        var c = URLComponents(string: "https://lrclib.net/api/get")
-        c?.queryItems = [
-            URLQueryItem(name: "artist_name", value: artist),
-            URLQueryItem(name: "track_name", value: title),
-            URLQueryItem(name: "album_name", value: album),
-            URLQueryItem(name: "duration", value: duration.map(String.init))
-        ]
-
-        guard let url = c?.url else { throw APIError.invalidURL }
-        let (data, resp): (Data, URLResponse)
-        do {
-            (data, resp) = try await Net.session.data(from: url)
-        } catch {
-            throw APIError.network(error)
-        }
-
-        if let h = resp as? HTTPURLResponse, h.statusCode >= 400 {
-            throw APIError.server(h.statusCode)
-        }
-
-        let payload = try JSONDecoder().decode(LRCLibResponse.self, from: data)
-        let synced = payload.syncedLyrics?.isEmpty == false
-        let text = synced ? payload.syncedLyrics : payload.plainLyrics
-        return LyricsResponse(lyrics: text.map { .string($0) }, synced: synced, copyright: "Lyrics by LRCLIB")
+        return try await post("/plugins/lyrics/search", body: B(trackhash: hash, title: title, artist: artist, album: album, filepath: path, wbw: wbw))
     }
 
     func search(_ q: String) async throws -> SearchResult {

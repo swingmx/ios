@@ -24,6 +24,7 @@ final class AudioPlayer: ObservableObject {
         case album(String)
         case artist(String)
         case playlist(String)
+        case collection(String)
         case folder(String)
         case search(String)
         case favorite
@@ -39,6 +40,7 @@ final class AudioPlayer: ObservableObject {
             case .album(let h): "al:\(h)"
             case .artist(let h): "ar:\(h)"
             case .playlist(let id): "pl:\(id)"
+            case .collection(let id): "co:\(id)"
             case .folder(let p): "fo:\(p)"
             case .search(let q): "q:\(q)"
             case .favorite: "favorite"
@@ -63,6 +65,7 @@ final class AudioPlayer: ObservableObject {
             else if let h = after("al:") { self = .album(h) }
             else if let h = after("ar:") { self = .artist(h) }
             else if let id = after("pl:") { self = .playlist(id) }
+            else if let id = after("co:") { self = .collection(id) }
             else if let p = after("fo:") { self = .folder(p) }
             else if let q = after("q:") { self = .search(q) }
             else if let h = after("wk:") { self = .work(h) }
@@ -78,6 +81,7 @@ final class AudioPlayer: ObservableObject {
             case .album: "Playing from Album"
             case .artist: "Playing from Artist"
             case .playlist: "Playing from Playlist"
+            case .collection: "Playing from Collection"
             case .folder: "Playing from Folder"
             case .search: "Playing from Search"
             case .mix: "Playing from Mix"
@@ -100,7 +104,7 @@ final class AudioPlayer: ObservableObject {
         case .downloads: "Downloads"
         case .library: "Your Library"
         case .home(let title): title
-        case .playlist, .mix, .work, .none: ""
+        case .playlist, .collection, .mix, .work, .none: ""
         }
     }
 

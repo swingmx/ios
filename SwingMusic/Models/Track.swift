@@ -709,6 +709,60 @@ struct LibraryItem: Codable, Hashable {
     let count: Int?
 }
 
+// A collection of albums and artists, as its card shows it.
+struct MusicCollection: Codable, Hashable, Identifiable {
+    let id: Int
+    let name: String
+    let image: String?
+    var albumCount = 0
+    var artistCount = 0
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, image
+        case albumCount = "album_count"
+        case artistCount = "artist_count"
+    }
+
+    // "2 albums · 1 artist", leaving out a kind it has none of.
+    var countText: String {
+        [(albumCount, "album"), (artistCount, "artist")]
+            .filter { $0.0 > 0 }
+            .map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }
+            .joined(separator: " · ")
+    }
+}
+
+// A collection's page: its albums and artists in the order the server shows them.
+struct CollectionDetail: Decodable {
+    let name: String
+    let items: [Item]
+    let extra: Extra?
+
+    struct Extra: Decodable {
+        let description: String?
+        let image: String?
+    }
+
+    enum Item: Decodable, Hashable, Identifiable {
+        case album(Album)
+        case artist(Artist)
+
+        var id: String {
+            switch self {
+            case .album(let a): "al:\(a.albumhash)"
+            case .artist(let a): "ar:\(a.artisthash)"
+            }
+        }
+
+        private enum CodingKeys: String, CodingKey { case type }
+
+        init(from decoder: Decoder) throws {
+            let type = try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .type)
+            self = type == "artist" ? .artist(try Artist(from: decoder)) : .album(try Album(from: decoder))
+        }
+    }
+}
+
 enum HomeItem: Identifiable, Hashable {
     case album(Album)
     case artist(Artist)
@@ -718,6 +772,7 @@ enum HomeItem: Identifiable, Hashable {
     case favorites(FavoritesItem)
     case library(LibraryItem)
     case folder(Folder)
+    case collection(MusicCollection)
 
     var id: String {
         switch self {
@@ -729,6 +784,7 @@ enum HomeItem: Identifiable, Hashable {
         case .favorites: "favorites"
         case .library: "library"
         case .folder(let f): "fo:\(f.path)"
+        case .collection(let c): "co:\(c.id)"
         }
     }
 
@@ -743,6 +799,7 @@ enum HomeItem: Identifiable, Hashable {
         case "mix": return (try? d.decode(Mix.self, from: json)).map(HomeItem.mix)
         case "favorite": return (try? d.decode(FavoritesItem.self, from: json)).map(HomeItem.favorites)
         case "library": return (try? d.decode(LibraryItem.self, from: json)).map(HomeItem.library)
+        case "collection": return (try? d.decode(MusicCollection.self, from: json)).map(HomeItem.collection)
         case "folder":
             // Sent as {path, count}: the name is the path's last component.
             guard let f = try? d.decode(Folder.self, from: json), !f.path.isEmpty else { return nil }
