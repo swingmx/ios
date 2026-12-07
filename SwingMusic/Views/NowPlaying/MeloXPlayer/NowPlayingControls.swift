@@ -38,15 +38,19 @@ struct NowPlayingProgressControl: View {
             .sliderStyle(.playerProgress)
             .frame(height: 28)
 
-            HStack {
-                Text(formatTime(shown))
+            ZStack {
+                HStack {
+                    Text(formatTime(shown))
 
-                Spacer()
+                    Spacer()
 
-                Text("−\(formatTime(max(progressMaximum - shown, 0)))")
+                    Text("−\(formatTime(max(progressMaximum - shown, 0)))")
+                }
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.white.opacity(0.5))
+
+                AudioQualityBadge(song: song)
             }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.5))
         }
         .frame(height: 52)
     }

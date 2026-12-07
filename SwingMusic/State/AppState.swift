@@ -171,6 +171,7 @@ final class AppState {
     }
 
     func logout() {
+        AudioPlayer.shared.stop()
         API.shared.logout()
         authed = false
         Task { await ActivityManager.shared.end() }

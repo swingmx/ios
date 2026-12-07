@@ -30,6 +30,63 @@ struct DetailPlayButtons: View {
     }
 }
 
+// Artist header controls: a large round Play between two smaller round buttons, Shuffle and
+// Favorite, in the screen's colors like the capsule buttons.
+struct DetailRoundPlayButtons: View {
+    var isPlaying = false
+    let play: () -> Void
+    let shuffle: () -> Void
+    let isFavorite: Bool
+    let toggleFavorite: () -> Void
+    @Environment(\.detailTint) private var tint
+
+    var body: some View {
+        HStack(spacing: 28) {
+            side("shuffle", label: "Shuffle", action: shuffle)
+            Button(action: play) {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(tint == nil ? Color.white : Color.black.opacity(0.85))
+                    .contentTransition(.symbolEffect(.replace))
+                    .offset(x: isPlaying ? 0 : 2)
+                    .frame(width: 76, height: 76)
+                    .background(tint ?? .appAccent, in: .circle)
+            }
+            .buttonStyle(RoundPressStyle())
+            .accessibilityLabel(isPlaying ? "Pause" : "Play")
+            Button(action: toggleFavorite) {
+                FavoriteHeart(isFavorite: isFavorite, on: .pink, off: tint ?? .appAccent)
+                    .font(.system(size: 20, weight: .semibold))
+                    .frame(width: 52, height: 52)
+                    .background(Color.primary.opacity(0.1), in: .circle)
+            }
+            .buttonStyle(RoundPressStyle())
+            .accessibilityLabel(isFavorite ? "Remove from Favorites" : "Add to Favorites")
+        }
+    }
+
+    private func side(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(tint ?? .appAccent)
+                .frame(width: 52, height: 52)
+                .background(Color.primary.opacity(0.1), in: .circle)
+        }
+        .buttonStyle(RoundPressStyle())
+        .accessibilityLabel(label)
+    }
+}
+
+private struct RoundPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
 // The fill for cards and pills on album and artist screens. Solid rather than glass for the same
 // reason as DetailButtonStyle: glass showed as grey in the app switcher.
 enum DetailCardFill {

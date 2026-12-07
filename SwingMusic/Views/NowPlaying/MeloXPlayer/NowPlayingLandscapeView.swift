@@ -32,9 +32,12 @@ struct NowPlayingLandscapeView: View {
             let top = H * 0.07
             let bottomBarTop = H - 50 - H * 0.035
             let controlsHeight: CGFloat = 262
-            let cover = max(200, min(W * 0.38, bottomBarTop - 18 - top - controlsHeight))
-            let columnX = showsSidePane ? margin : (W - cover) / 2
-            let paneX = W * 0.475
+            // On the unfolded iPhone Duo the player and the lyrics meet at the fold.
+            let hinge = Hinge.x(in: proxy)
+            let cover = max(200, min(hinge.map { $0 - margin * 2 } ?? W * 0.38,
+                                     W * 0.38, bottomBarTop - 18 - top - controlsHeight))
+            let columnX = showsSidePane ? (hinge.map { max(margin, ($0 - cover) / 2) } ?? margin) : (W - cover) / 2
+            let paneX = hinge.map { $0 + margin * 0.6 } ?? W * 0.475
             let paneWidth = W - paneX - margin
 
             ZStack(alignment: .topLeading) {
@@ -49,8 +52,9 @@ struct NowPlayingLandscapeView: View {
                     .frame(width: cover)
                     .offset(x: columnX, y: top)
 
+                // Centred on the fold when there is one; the clock's column on the right otherwise pulls it off.
                 dismissalHandle
-                    .frame(width: W)
+                    .frame(width: hinge.map { $0 * 2 } ?? W)
 
                 bottomBar
                     .frame(width: W - margin * 2, height: 50)
@@ -65,6 +69,9 @@ struct NowPlayingLandscapeView: View {
     private func playerColumn(cover: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ArtworkImage(url: song.largeArtworkURL, cornerRadius: 12)
+                .overlay {
+                    MotionArtworkOverlay(albumhash: song.albumhash, isPlaying: player.isPlaying, cornerRadius: 12)
+                }
                 .frame(width: cover, height: cover)
                 .scaleEffect(player.isPlaying || !settings.shrinksPausedArtwork ? 1 : 0.9)
                 .shadow(

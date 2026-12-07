@@ -21,6 +21,9 @@ struct NowPlayingPortraitArtwork: View {
             cornerRadius: 12,
             isPopupTransitionTarget: true
         )
+        // With the moving cover filling the top of the screen, the square one steps aside.
+        .opacity(isArtworkPage && MotionCoverState.shared.fullScreen ? 0 : 1)
+        .animation(.smooth(duration: 0.6), value: MotionCoverState.shared.fullScreen)
         .scaleEffect(bounceScale)
         .shadow(
             color: .black.opacity(shadowOpacity),

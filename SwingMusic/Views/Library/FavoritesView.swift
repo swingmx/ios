@@ -31,6 +31,7 @@ struct FavoritesView: View {
                 }
             }
         }
+        .trackSwipeContainer()
         .squeezeMiniPlayer(state)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { AmbientBackground() }
@@ -84,8 +85,11 @@ struct FavoritesView: View {
         .frame(maxWidth: .infinity)
     }
 
+    // The size class, not the device: an unfolded iPhone Duo has iPad-like room.
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
     private var coverSize: CGFloat {
-        UIDevice.current.userInterfaceIdiom == .pad ? 320 : 270
+        sizeClass == .regular ? 320 : 270
     }
 
     private var summary: String {

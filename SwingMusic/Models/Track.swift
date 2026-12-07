@@ -56,9 +56,11 @@ struct Track: Codable, Identifiable, Equatable, Hashable {
         date = try? c.decode(Int.self, forKey: .date)
         bitrate = try? c.decode(Int.self, forKey: .bitrate)
         genres = try? c.decode([Genre].self, forKey: .genres)
-        artists = try? c.decode([TrackArtist].self, forKey: .artists)
+        let rawArtists = try? c.decode([TrackArtist].self, forKey: .artists)
+        let combined = TrackArtist.combinedEntries(in: rawArtists ?? [])
+        artists = rawArtists?.filter { !combined.contains($0.artisthash) }
         albumartists = try? c.decode([TrackArtist].self, forKey: .albumartists)
-        artisthashes = try? c.decode([String].self, forKey: .artisthashes)
+        artisthashes = (try? c.decode([String].self, forKey: .artisthashes))?.filter { !combined.contains($0) }
         color = try? c.decode(String.self, forKey: .color)
         blurhash = try? c.decode(String.self, forKey: .blurhash)
         var ex: Bool?
@@ -141,6 +143,23 @@ struct Genre: Codable, Hashable {
 struct TrackArtist: Codable, Hashable {
     let name: String
     let artisthash: String
+
+    // Hashes of entries like "Charli xcx feat. Lizzo" whose every part is already its own entry
+    // ("Charli xcx", "Lizzo"): the server lists the whole tag as one more artist, which only repeats them.
+    static func combinedEntries(in artists: [TrackArtist]) -> Set<String> {
+        guard artists.count > 2 else { return [] }
+        let names = Set(artists.map { $0.name.lowercased().trimmingCharacters(in: .whitespaces) })
+        let separators = try! NSRegularExpression(
+            pattern: #"\s+(?:feat\.?|ft\.?|featuring|with|x|&|and)\s+|\s*[,;/]\s*"#, options: .caseInsensitive)
+        var out: Set<String> = []
+        for a in artists {
+            let n = a.name.lowercased()
+            let marked = separators.stringByReplacingMatches(in: n, range: NSRange(n.startIndex..., in: n), withTemplate: "\u{1}")
+            let parts = marked.split(separator: "\u{1}").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            if parts.count > 1, parts.allSatisfy(names.contains) { out.insert(a.artisthash) }
+        }
+        return out
+    }
 }
 
 struct Album: Codable, Identifiable, Hashable {

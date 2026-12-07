@@ -148,6 +148,14 @@ final class AudioPlayer: ObservableObject {
     }
 
     private var wasPlayingBeforeInterruption = false
+    // Where a reloaded track picks up again, after its stream broke off mid-song.
+    private var resumeAt: Double?
+    // The position a seek is heading to, while it hasn't landed yet.
+    private var seekTarget: Double?
+    private var seekGeneration = 0
+    private var midSongRetries = 0
+    // The player fading out during a crossfade, so stop() can silence it too.
+    private weak var fadingOut: AVPlayer?
 
     private var queueCancellables = Set<AnyCancellable>()
 
@@ -491,9 +499,64 @@ final class AudioPlayer: ObservableObject {
         }
     }
 
+    func pause() {
+        guard playing else { return }
+        toggle()
+    }
+
+    func resume() {
+        if playing, player?.timeControlStatus == .playing { return }
+        // A stream that died while the app was suspended can't play again; it is reloaded where it stopped.
+        if let t = current, player == nil || player?.currentItem?.status == .failed || player?.currentItem == nil {
+            resumeAt = time > 1 ? time : nil
+            load(t)
+            return
+        }
+        playing = false
+        toggle()
+    }
+
+    // Stops playback and forgets the queue, so nothing from the server keeps playing after logging out.
+    func stop() {
+        log()
+        discardPrepared()
+        fadeTimer?.invalidate(); fadeTimer = nil
+        fadingOut?.pause(); fadingOut = nil
+        isCrossfading = false
+        if let o = obs { player?.removeTimeObserver(o); obs = nil }
+        statusObs?.invalidate(); statusObs = nil
+        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
+        player?.pause()
+        player = nil
+        assetLoader = nil
+        streamCandidates = []
+        playing = false
+        resumeAt = nil
+        seekTarget = nil
+        queue = []
+        baseOrder = []
+        index = 0
+        current = nil
+        resetClock(to: 0)
+        total = 0
+        nowPlayingInfo = [:]
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        Task { await ActivityManager.shared.end() }
+    }
+
     func seek(_ t: Double) {
         let tol = CMTime(seconds: 0.2, preferredTimescale: 1000)
-        player?.seek(to: CMTime(seconds: t, preferredTimescale: 1000), toleranceBefore: tol, toleranceAfter: tol)
+        // Until the seek lands, the player keeps reporting the old position; passing those on made
+        // the lyrics jump back and forth after tapping a line.
+        seekGeneration += 1
+        let gen = seekGeneration
+        seekTarget = t
+        player?.seek(to: CMTime(seconds: t, preferredTimescale: 1000), toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.seekGeneration == gen else { return }
+                self.seekTarget = nil
+            }
+        }
         time = t
         timeAnchor = t
         timeAnchorDate = Date()
@@ -512,6 +575,12 @@ final class AudioPlayer: ObservableObject {
         let dt = min(max(0, date.timeIntervalSince(timeAnchorDate)), 0.5) * Double(p.rate)
         let t = timeAnchor + dt
         return total > 0 ? min(t, total) : t
+    }
+
+    // How strongly the music hits right now (0…1), for the player background.
+    func beatPulse(at t: Double) -> Double {
+        guard playing, let item = player?.currentItem, let tap = BeatTap.tap(of: item) else { return 0 }
+        return tap.pulse(at: t)
     }
 
     var currentSongID: Int {
@@ -564,6 +633,7 @@ final class AudioPlayer: ObservableObject {
         }
         log()
         lastActivitySecond = -1
+        seekTarget = nil
 
         time = 0
         total = 0
@@ -587,18 +657,22 @@ final class AudioPlayer: ObservableObject {
             streamCandidates = []
             streamCandidateIndex = 0
             let item = AVPlayerItem(url: localURL)
+            BeatTap.attach(to: item)
             observeFailure(of: item, track: track)
             player = AVPlayer(playerItem: item)
             player?.volume = volume
 
             NotificationCenter.default.addObserver(self, selector: #selector(ended), name: .AVPlayerItemDidPlayToEndTime, object: item)
             setupTimeObserver()
+            let startAt = resumeAt ?? 0
+            resumeAt = nil
+            if startAt > 0 { player?.seek(to: CMTime(seconds: startAt, preferredTimescale: 1000)) }
             player?.play()
             playing = true
             logger.info("✅ Playing offline: \(track.title)")
             beginSession(for: track)
             total = Double(track.duration)
-            time = 0
+            resetClock(to: startAt)
             lastActivitySecond = -1
             updateNowPlaying()
             updateArtwork(track)
@@ -653,6 +727,7 @@ final class AudioPlayer: ObservableObject {
         asset.resourceLoader.setDelegate(loader, queue: AuthStreamLoader.queue)
         assetLoader = loader
         let item = AVPlayerItem(asset: asset)
+        BeatTap.attach(to: item)
         observeFailure(of: item, track: track)
         player = AVPlayer(playerItem: item)
         player?.volume = volume
@@ -661,14 +736,20 @@ final class AudioPlayer: ObservableObject {
         NotificationCenter.default.addObserver(self, selector: #selector(ended), name: .AVPlayerItemDidPlayToEndTime, object: item)
         setupTimeObserver()
 
+        let startAt = resumeAt
+        resumeAt = nil
+        if let startAt {
+            player?.seek(to: CMTime(seconds: startAt, preferredTimescale: 1000))
+        } else {
+            midSongRetries = 0
+        }
         player?.play()
         playing = true
         Log.info("play", "→ trying candidate \(self.streamCandidateIndex + 1)/\(self.streamCandidates.count) via resource-loader")
         logger.info("▶️ Trying candidate \(self.streamCandidateIndex + 1)/\(self.streamCandidates.count) for \(track.title, privacy: .public)")
         beginSession(for: track)
         total = Double(track.duration)
-        time = 0
-        resetClock(to: 0)
+        resetClock(to: startAt ?? 0)
         lastActivitySecond = -1
         updateNowPlaying()
         updateArtwork(track)
@@ -682,6 +763,11 @@ final class AudioPlayer: ObservableObject {
             MainActor.assumeIsolated {
                 guard let s = self else { return }
                 let seconds = t.seconds
+                if let target = s.seekTarget {
+                    // Old positions from before the seek are dropped; one near the target means it landed.
+                    guard abs(seconds - target) < 1 else { return }
+                    s.seekTarget = nil
+                }
                 s.time = seconds
                 s.timeAnchor = seconds
                 s.timeAnchorDate = Date()
@@ -717,6 +803,13 @@ final class AudioPlayer: ObservableObject {
                 switch status {
                 case .readyToPlay:
                     Log.info("play", "✅ Candidate \(idx) readyToPlay — \(track.title)")
+                case .failed where s.time > 2 && s.midSongRetries < 3:
+                    // The connection dropped mid-song (common after the app was in the background):
+                    // the same stream is opened again where it broke off instead of skipping the song.
+                    s.midSongRetries += 1
+                    Log.error("play", "❌ Stream broke off at \(Int(s.time))s: \(err ?? "unknown") — reconnecting")
+                    s.resumeAt = s.time
+                    s.playCurrentCandidate(for: track)
                 case .failed:
                     Log.error("play", "❌ Candidate \(idx)/\(s.streamCandidates.count) failed: \(err ?? "unknown") — trying next")
                     s.logger.error("Candidate \(idx) failed for \(track.title, privacy: .public): \(err ?? "unknown", privacy: .public)")
@@ -854,6 +947,7 @@ final class AudioPlayer: ObservableObject {
 
     private func prepareNext() {
         guard let next = upcomingTrack, let (item, loader, candidates) = makeItem(for: next) else { return }
+        BeatTap.attach(to: item)
         item.audioTimePitchAlgorithm = .timeDomain
         let p = AVPlayer(playerItem: item)
         p.volume = 0
@@ -917,6 +1011,7 @@ final class AudioPlayer: ObservableObject {
 
     private func runFade(from old: AVPlayer?, to new: AVPlayer?, duration: Double, startRate: Float) {
         fadeTimer?.invalidate()
+        fadingOut = old
         let start = CACurrentMediaTime()
         let d = max(0.5, duration)
         fadeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self, weak old, weak new] timer in
@@ -993,8 +1088,11 @@ final class AudioPlayer: ObservableObject {
 
     private func remote() {
         let c = MPRemoteCommandCenter.shared()
-        c.playCommand.addTarget { [weak self] _ in Task { @MainActor in self?.toggle() }; return .success }
-        c.pauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.toggle() }; return .success }
+        // Play and pause are explicit: toggling on both left the lock screen doing the opposite
+        // whenever `playing` was out of step with the player, e.g. after a stall in the background.
+        c.playCommand.addTarget { [weak self] _ in Task { @MainActor in self?.resume() }; return .success }
+        c.pauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.pause() }; return .success }
+        c.togglePlayPauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.toggle() }; return .success }
         c.nextTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.next() }; return .success }
         c.previousTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.prev() }; return .success }
         c.changePlaybackPositionCommand.addTarget { [weak self] e in
@@ -1057,6 +1155,9 @@ final class AudioPlayer: ObservableObject {
     }
 
     private func updateArtwork(_ track: Track) {
+        // The last song's moving cover must not stay on the lock screen.
+        nowPlayingInfo[MPNowPlayingInfoProperty1x1AnimatedArtwork] = nil
+        nowPlayingInfo[MPNowPlayingInfoProperty3x4AnimatedArtwork] = nil
         guard !track.image.isEmpty else { return }
 
         let sizes = ["original", "large", "medium", "small", ""]
@@ -1085,8 +1186,180 @@ final class AudioPlayer: ObservableObject {
                 self.nowPlayingInfo = info
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = info
                 await ActivityManager.shared.updateImage(data)
+                await self.addAnimatedArtwork(img, for: track)
                 return
             }
+        }
+    }
+}
+
+// Temporary health log while looking into the app getting sluggish over time: every 20 seconds,
+// memory, heat, how many lyrics views and audio taps are alive and how often the lyrics redraw.
+@MainActor
+enum Diag {
+    nonisolated(unsafe) static var amllViews = 0
+    static var amllTicks = 0
+    private static var timer: Timer?
+
+    static func start() {
+        guard timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                var info = task_vm_info_data_t()
+                var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+                let kr = withUnsafeMutablePointer(to: &info) {
+                    $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+                }
+                let mb = kr == KERN_SUCCESS ? Int(info.phys_footprint / 1_048_576) : -1
+                let heat = ["normal", "warm", "heiß", "kritisch"][ProcessInfo.processInfo.thermalState.rawValue]
+                print("🩺 \(mb) MB, Wärme \(heat), Lyrics-Views \(amllViews), Lyrics-Frames/s \(amllTicks / 20), Audio-Taps \(BeatTap.live), Stromsparen \(ProcessInfo.processInfo.isLowPowerModeEnabled)")
+                amllTicks = 0
+            }
+        }
+    }
+}
+
+extension AudioPlayer {
+    // A moving version of the cover for the lock screen (iOS 26+), made on the phone once per album.
+    fileprivate func addAnimatedArtwork(_ image: UIImage, for track: Track) async {
+        Diag.start()
+        // The iPhone lock screen takes only the tall (3:4) kind, which fills the whole screen.
+        let supported = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
+        let tall = supported.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork)
+        let key = tall ? MPNowPlayingInfoProperty3x4AnimatedArtwork : MPNowPlayingInfoProperty1x1AnimatedArtwork
+        print("🩺 Sperrbildschirm unterstützt: \(supported)")
+        guard supported.contains(key) else { return }
+        let id = track.albumhash.isEmpty ? track.trackhash : track.albumhash
+        guard AnimatedCover.enabled else { return }
+        AnimatedCover.remember(track)
+        // Tells the server about the next album in the queue too, so its moving cover is made
+        // while this song plays (only a size check; nothing is downloaded yet).
+        if index + 1 < queue.count {
+            AnimatedCover.remember(queue[index + 1])
+            let next = queue[index + 1].albumhash
+            if next != track.albumhash { Task { _ = await AnimatedCover.ping(albumhash: next) } }
+        }
+        // The server makes it (motion_render.py on the Pi), or has Apple's own; while it is still
+        // being made the cover stays still and the next play picks it up.
+        let url = await AnimatedCover.serverVideo(albumhash: track.albumhash, square: !tall)
+        print("🩺 Bewegtes Cover: \(url?.lastPathComponent ?? "noch keins")")
+        // A replaced video needs a new ID, or the lock screen keeps the old one.
+        let version = url.flatMap { (try? $0.resourceValues(forKeys: [.fileSizeKey]))?.fileSize }.map { "-\($0)" } ?? ""
+        guard let url, current?.trackhash == track.trackhash else { return }
+        let artwork = MPMediaItemAnimatedArtwork(
+            artworkID: "cover3-\(tall ? "tall-" : "")\(id)\(version)",
+            // The still must have the video's shape (3:4 on the iPhone): iOS turns down one that doesn't.
+            previewImageRequestHandler: { size, done in
+                print("🩺 iOS will das Vorschaubild (\(Int(size.width))×\(Int(size.height)))")
+                done(AnimatedCover.still(image, size: size, tall: tall))
+            },
+            videoAssetFileURLRequestHandler: { size, done in
+                print("🩺 iOS will das bewegte Cover (\(Int(size.width))×\(Int(size.height)))")
+                done(url)
+            })
+        var info = nowPlayingInfo
+        info[key] = artwork
+        nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+}
+
+// Moving covers made on the server (motion/<albumhash>.mp4 for the lock screen, -sq.mp4 for the
+// player screen) and kept on the phone. Switched off in Settings with "Animated Covers".
+enum AnimatedCover {
+    static let settingKey = "animatedCovers"
+    static var enabled: Bool { UserDefaults.standard.object(forKey: settingKey) as? Bool ?? true }
+
+    private static let dir: URL = {
+        let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("animated-covers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+
+    // Album name and artist per album hash, sent along so the server can find the cover of an
+    // album it does not have itself (Apple's catalog copy) and make the moving one from that.
+    private static let knownLock = NSLock()
+    nonisolated(unsafe) private static var known: [String: (album: String, artist: String)] = [:]
+
+    static func remember(_ track: Track) {
+        guard !track.albumhash.isEmpty, !track.album.isEmpty else { return }
+        let artist = track.albumartists?.first?.name ?? track.artists?.first?.name ?? ""
+        knownLock.lock(); known[track.albumhash] = (track.album, artist); knownLock.unlock()
+    }
+
+    private static func url(_ base: String, _ name: String, _ albumhash: String) -> URL? {
+        guard var c = URLComponents(string: base + "/ttml/motion/" + name) else { return nil }
+        knownLock.lock(); let info = known[albumhash]; knownLock.unlock()
+        if let info { c.queryItems = [URLQueryItem(name: "album", value: info.album), URLQueryItem(name: "artist", value: info.artist)] }
+        return c.url
+    }
+
+    static func serverVideo(albumhash: String, square: Bool) async -> URL? {
+        await serverFile(albumhash: albumhash, suffix: square ? "-sq" : "", ext: "mp4")
+    }
+
+    // A file the server keeps per album (motion/<albumhash><suffix>.<ext>), reached through
+    // music.niederle.io/ttml/. A quick size check each time tells a replaced one, so only a new one
+    // is downloaded. 202 means the server is still making it; 404 means it has no cover to make one
+    // from, asked again after 6 hours. Offline, the copy on the phone is used.
+    static func serverFile(albumhash: String, suffix: String, ext: String) async -> URL? {
+        guard !albumhash.isEmpty, albumhash.allSatisfy({ $0.isHexDigit }) else { return nil }
+        let name = albumhash + suffix
+        let file = dir.appendingPathComponent("srv-" + name + "." + ext)
+        let missKey = "motionMiss." + name + ext
+        let local = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+        let missed = UserDefaults.standard.double(forKey: missKey)
+        if local == nil, missed > 0, Date().timeIntervalSince1970 - missed < 6 * 3600 { return nil }
+        let base = UserDefaults.standard.string(forKey: "localLyricsServer").flatMap { $0.isEmpty ? nil : $0 }
+            ?? "https://music.niederle.io"
+        guard let remote = url(base, name + "." + ext, albumhash) else { return local == nil ? nil : file }
+        var head = URLRequest(url: remote)
+        head.httpMethod = "HEAD"
+        head.timeoutInterval = 8
+        guard let (_, r) = try? await URLSession.shared.data(for: head), let http = r as? HTTPURLResponse else {
+            return local == nil ? nil : file
+        }
+        if http.statusCode == 404 {
+            try? FileManager.default.removeItem(at: file)
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: missKey)
+            return nil
+        }
+        guard http.statusCode == 200 else { return local == nil ? nil : file }
+        let size = Int(http.value(forHTTPHeaderField: "Content-Length") ?? "") ?? -1
+        if let local, local == size { return file }
+        var req = URLRequest(url: remote)
+        req.timeoutInterval = 30
+        guard let (tmp, resp) = try? await URLSession.shared.download(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return local == nil ? nil : file }
+        try? FileManager.default.removeItem(at: file)
+        guard (try? FileManager.default.moveItem(at: tmp, to: file)) != nil else { return nil }
+        UserDefaults.standard.removeObject(forKey: missKey)
+        return file
+    }
+
+    // Asks the server whether the album's moving cover exists, which queues it if not.
+    static func ping(albumhash: String) async -> Int? {
+        guard !albumhash.isEmpty, albumhash.allSatisfy({ $0.isHexDigit }) else { return nil }
+        let base = UserDefaults.standard.string(forKey: "localLyricsServer").flatMap { $0.isEmpty ? nil : $0 }
+            ?? "https://music.niederle.io"
+        guard let url = url(base, albumhash + ".mp4", albumhash) else { return nil }
+        var head = URLRequest(url: url)
+        head.httpMethod = "HEAD"
+        head.timeoutInterval = 8
+        return ((try? await URLSession.shared.data(for: head))?.1 as? HTTPURLResponse)?.statusCode
+    }
+
+    // The cover cut to the requested size from its middle, the same way the video's frames are.
+    nonisolated static func still(_ image: UIImage, size: CGSize, tall: Bool) -> UIImage {
+        var target = size
+        if target.width < 1 || target.height < 1 { target = tall ? CGSize(width: 768, height: 1024) : CGSize(width: 720, height: 720) }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            let s = max(target.width / image.size.width, target.height / image.size.height)
+            let w = image.size.width * s, h = image.size.height * s
+            image.draw(in: CGRect(x: (target.width - w) / 2, y: (target.height - h) / 2, width: w, height: h))
         }
     }
 }

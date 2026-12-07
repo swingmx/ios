@@ -57,6 +57,7 @@ struct FolderBrowserView: View {
                 .padding(.top, 6)
             }
         }
+        .trackSwipeContainer()
         .squeezeMiniPlayer(state)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { AmbientBackground() }

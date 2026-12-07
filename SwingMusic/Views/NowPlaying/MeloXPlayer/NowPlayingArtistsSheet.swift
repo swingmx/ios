@@ -112,10 +112,8 @@ private struct SheetRow<Artwork: View>: View {
                         if await !toggle(new) { withAnimation(.snappy) { shown = fav } }
                     }
                 } label: {
-                    Image(systemName: fav ? "heart.fill" : "heart")
+                    FavoriteHeart(isFavorite: fav, on: .pink, off: .primary)
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(fav ? Color.pink : .primary)
-                        .symbolEffect(.bounce, value: fav)
                         .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.glass)

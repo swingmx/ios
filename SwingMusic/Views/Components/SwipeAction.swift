@@ -20,7 +20,6 @@ struct PullActions: ViewModifier {
 
     // Padding on each side of the revealed content; an action arms once its content shows with this much room around it.
     private static let contentInset: CGFloat = 18
-    private static let idleColor = Color(.systemGray3)
 
     // Positive reveals the leading action, negative the trailing one.
     @State private var offset: CGFloat = 0
@@ -30,6 +29,7 @@ struct PullActions: ViewModifier {
     @State private var decided = false
     @State private var leadingWidth: CGFloat = 110
     @State private var trailingWidth: CGFloat = 20
+    @State private var rowWidth: CGFloat = 400
 
     func body(content: Content) -> some View {
         content
@@ -41,21 +41,21 @@ struct PullActions: ViewModifier {
                 if let trailing { revealed(trailing, width: max(0, -offset), alignment: .trailing) { trailingWidth = $0 } }
             }
             .contentShape(Rectangle())
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
+            .clipped()
             .gesture(HorizontalPan(changed: dragChanged, ended: dragEnded))
     }
 
     private func revealed(_ item: PullAction, width: CGFloat, alignment: Alignment,
                           measured: @escaping (CGFloat) -> Void) -> some View {
         ZStack(alignment: alignment) {
-            armed ? item.armedColor : Self.idleColor
-            Group {
-                if let label = item.label {
-                    Label(label, systemImage: item.icon)
-                } else {
-                    Image(systemName: item.icon)
-                }
+            // Like the system's swipe actions: the action's color from the start, deeper once releasing
+            // will perform it, the icon above its name.
+            item.armedColor.opacity(armed ? 1 : 0.7)
+            VStack(spacing: 3) {
+                Image(systemName: item.icon).font(.system(size: 17, weight: .semibold))
+                if let label = item.label { Text(label).font(.system(size: 12, weight: .semibold)) }
             }
-            .font(.system(size: 14, weight: .semibold))
             .foregroundStyle(.white)
             .fixedSize()
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured($0) }
@@ -63,7 +63,6 @@ struct PullActions: ViewModifier {
             .opacity(min(1, width / 40))
         }
         .frame(width: width)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .animation(.easeOut(duration: 0.15), value: armed)
     }
 
@@ -89,10 +88,22 @@ struct PullActions: ViewModifier {
         if armed, let side, let item = side == .leading ? leading : trailing {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             item.perform()
+            // Like a full swipe in a list: the action sweeps across the row, then the row comes back.
+            let full = side == .leading ? rowWidth : -rowWidth
+            withAnimation(.snappy(duration: 0.22)) { offset = full }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                withAnimation(.smooth(duration: 0.35)) {
+                    offset = 0
+                    armed = false
+                }
+            }
+            self.side = nil
+            decided = false
+            return
         }
         side = nil
         decided = false
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.6)) {
+        withAnimation(.smooth(duration: 0.3)) {
             offset = 0
             armed = false
         }
@@ -139,11 +150,41 @@ private struct HorizontalPan: UIGestureRecognizerRepresentable {
             let v = pan.velocity(in: pan.view)
             return abs(v.x) > abs(v.y)
         }
+
+        // The navigation stack's swipe-back from anywhere on the screen waits for a row pull to fail,
+        // so pulling a row to the right acts on the row instead of leaving the album or playlist.
+        // The swipe-back from the screen's left edge stays as it is.
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            guard !(other is UIScreenEdgePanGestureRecognizer) else { return false }
+            var r: UIResponder? = recognizer.view
+            while let next = r?.next {
+                if let nav = next as? UINavigationController {
+                    // Every stack up the chain: the screen can sit in a stack inside a tab inside another.
+                    if other === nav.interactiveContentPopGestureRecognizer { return true }
+                    if other !== nav.interactivePopGestureRecognizer, other is UIPanGestureRecognizer,
+                       let v = other.view, v === nav.view || v.isDescendant(of: nav.view), !(v is UIScrollView) {
+                        return true
+                    }
+                }
+                r = next
+            }
+            return false
+        }
     }
 }
 
 extension View {
     func pullActions(leading: PullAction? = nil, trailing: PullAction? = nil) -> some View {
         modifier(PullActions(leading: leading, trailing: trailing))
+    }
+}
+
+
+extension View {
+    // Lets the track rows' swipe actions work in a ScrollView (they only do in a List otherwise).
+    @ViewBuilder
+    func trackSwipeContainer() -> some View {
+        if #available(iOS 27, *) { swipeActionsContainer() } else { self }
     }
 }

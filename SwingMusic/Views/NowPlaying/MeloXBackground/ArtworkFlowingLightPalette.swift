@@ -18,10 +18,12 @@ struct ArtworkFlowingLightPalette: Equatable, Sendable {
 
     nonisolated var displayColorsRGB: [SIMD3<Double>] {
         let sourceColors = colorsRGB.map(FlowingLightHSV.init)
+        // The cover's main color is the hue most of the cover shares, not its single most vivid
+        // spot (red lips on a blue sky made the whole background brown).
         let anchor =
             sourceColors.max {
-                vividness(of: $0)
-                    < vividness(of: $1)
+                shared(by: $0, in: sourceColors)
+                    < shared(by: $1, in: sourceColors)
             }
             ?? FlowingLightHSV(
                 hue: 0.62,
@@ -59,7 +61,7 @@ struct ArtworkFlowingLightPalette: Equatable, Sendable {
                 ? blendedHue(
                     anchor.hue,
                     source.hue,
-                    destinationWeight: 0.62
+                    destinationWeight: 0.85
                 )
                 : anchor.hue
             let artworkSaturation =
@@ -71,11 +73,14 @@ struct ArtworkFlowingLightPalette: Equatable, Sendable {
                         targetSaturations[index]
                             - 0.16
                     ) * chromaticStrength
+            // Only the cover's main color is made richer; other colors (skin, hair, wood) keep about
+            // the strength they have on the cover instead of turning into bright red or orange.
+            var hueGap = abs(source.hue - anchor.hue)
+            hueGap = min(hueGap, 1 - hueGap)
+            let isMainColor = !usesSourceHue || hueGap < 0.08
+            let boosted = max(roleSaturation, artworkSaturation)
             let saturation = clamped(
-                max(
-                    roleSaturation,
-                    artworkSaturation
-                ),
+                isMainColor ? boosted : min(boosted, source.saturation * 1.15 + 0.04),
                 lowerBound: 0.12,
                 upperBound: 0.96
             )
@@ -85,14 +90,18 @@ struct ArtworkFlowingLightPalette: Equatable, Sendable {
                     lowerBound: -0.12,
                     upperBound: 0.12
                 ) * 0.24
+            // A light cover gives a lighter background (still dark enough for white text).
+            let lift = 0.85 + averageValue * 0.45
             let value = clamped(
-                targetValues[index]
+                targetValues[index] * lift
                     + sourceValueOffset,
                 lowerBound: 0.12,
-                upperBound: 0.54
+                upperBound: 0.6
             )
+            // Other colors keep their own hue: pulling brown toward blue went the long way round the
+            // color wheel and came out red.
             return FlowingLightHSV(
-                hue: hue,
+                hue: isMainColor ? hue : source.hue,
                 saturation: saturation,
                 value: value
             ).rgb
@@ -120,6 +129,17 @@ struct ArtworkFlowingLightPalette: Equatable, Sendable {
                     : 0.12,
             value: 0.90
         ).rgb
+    }
+
+    // How much of the cover has (about) this color's hue, counting colorful parts only.
+    private nonisolated func shared(by color: FlowingLightHSV, in all: [FlowingLightHSV]) -> Double {
+        guard color.saturation >= 0.12, color.value >= 0.1 else { return 0 }
+        return all.reduce(0) { total, other in
+            guard other.saturation >= 0.12, other.value >= 0.1 else { return total }
+            var d = abs(other.hue - color.hue)
+            d = min(d, 1 - d)
+            return d < 0.07 ? total + 1 + other.saturation * 0.5 : total
+        } + color.saturation * 0.1
     }
 
     private nonisolated func vividness(
@@ -173,7 +193,7 @@ struct ArtworkFlowingLightPalette: Equatable, Sendable {
     ]
 }
 
-private nonisolated struct FlowingLightHSV: Sendable {
+nonisolated struct FlowingLightHSV: Sendable {
     let hue: Double
     let saturation: Double
     let value: Double

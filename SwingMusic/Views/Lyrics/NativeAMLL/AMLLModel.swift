@@ -6,10 +6,23 @@ struct AMLLDoc: Decodable {
     let SongWriters: [String]?
     let SyncedBy: String?
     let Provider: String?
+    let CreditStyle: String?
+    let Note: String?
+    let Profiles: [Profile]?
 
     enum CodingKeys: String, CodingKey {
         case type = "Type"
-        case Content, SongWriters, SyncedBy, Provider
+        case Content, SongWriters, SyncedBy, Provider, CreditStyle, Note, Profiles
+    }
+
+    struct Profile: Decodable { let Label: String; let Name: String; let Avatar: String?; let URL: String? }
+
+    var spicyCredits: AMLLCredits.Spicy? {
+        guard CreditStyle == "spicy" else { return nil }
+        return .init(note: Note, profiles: (Profiles ?? []).map {
+            .init(label: $0.Label, name: $0.Name, avatar: $0.Avatar.flatMap(Foundation.URL.init(string:)),
+                  url: $0.URL.flatMap(Foundation.URL.init(string:)))
+        })
     }
 
     struct Syl: Decodable { let Text: String; let StartTime: Double; let EndTime: Double; let IsPartOfWord: Bool }
@@ -19,6 +32,27 @@ struct AMLLDoc: Decodable {
         let Background: [Vocal]?
         let OppositeAligned: Bool?
     }
+}
+
+// What the lyrics view shows under the last line.
+struct AMLLCredits: Equatable {
+    // Laid out like the Spicy Lyrics extension: provider, community note, then maker and uploader.
+    struct Spicy: Equatable {
+        var note: String?
+        var profiles: [Profile]
+    }
+    struct Profile: Equatable {
+        let label: String
+        let name: String
+        let avatar: URL?
+        let url: URL?
+    }
+
+    var writers: String?
+    var lines: [String] = []
+    var spicy: Spicy?
+
+    var isEmpty: Bool { writers == nil && lines.isEmpty && spicy == nil }
 }
 
 struct AMLLWord: Identifiable, Equatable {
@@ -53,7 +87,12 @@ enum AMLLParser {
             let words = toWords(c.Lead)
             guard !words.isEmpty else { return nil }
             let bg = (c.Background ?? []).flatMap(toWords)
-            return AMLLLine(words: words, bg: bg, opposite: c.OppositeAligned ?? false)
+            var line = AMLLLine(words: words, bg: bg, opposite: c.OppositeAligned ?? false)
+            // Line-synced lyrics have no word durations, so the line lasts as long as the doc says.
+            if words.allSatisfy({ $0.start == $0.end }), c.Lead.EndTime > c.Lead.StartTime {
+                line.lineEnd = c.Lead.EndTime
+            }
+            return line
         }
     }
 }
@@ -70,6 +109,7 @@ final class AMLLEngine: ObservableObject {
     @Published var writers: [String] = []
     @Published var syncedBy: String?
     @Published var provider: String?
+    @Published var spicyCredits: AMLLCredits.Spicy?
     private var pendingCredits: (writers: [String], syncedBy: String?, provider: String?)?
 
     struct Credits: Decodable { let SongWriters: [String]?; let SyncedBy: String?; let Provider: String? }
@@ -81,7 +121,7 @@ final class AMLLEngine: ObservableObject {
     private var inAppTask: Task<Data?, Never>?
     private var isFallback = false
     private var fallbackSignature = ""
-    private static var cache: [String: (lines: [AMLLLine], writers: [String], syncedBy: String?, provider: String?)] = [:]
+    private static var cache: [String: (lines: [AMLLLine], writers: [String], syncedBy: String?, provider: String?, spicy: AMLLCredits.Spicy?)] = [:]
 
     static var lyricsServer: String { lyricsServers.first ?? "" }
 
@@ -114,12 +154,37 @@ final class AMLLEngine: ObservableObject {
         loadedID = track.id
         isFallback = false
 
+        #if LRCLIB_ONLY
+        // Test build: only LRCLIB's word syncs, nothing saved or cached, to see how they look.
+        state = .loading; lines = []; writers = []; syncedBy = nil; provider = nil; spicyCredits = nil; pendingCredits = nil
+        let lrclibID = track.id
+        let lrclibInfo = LDDCLyrics.Track(title: track.title, artists: (track.artists ?? []).map(\.name),
+                                          album: track.album, duration: track.duration)
+        loadTask = Task { [weak self] in
+            let data = await CommunityLyrics.lrclibWords(lrclibInfo)
+            guard let self, !Task.isCancelled, self.loadedID == lrclibID else { return }
+            guard let data, let doc = try? JSONDecoder().decode(AMLLDoc.self, from: data) else { self.state = .empty; return }
+            let parsed = AMLLParser.parse(doc)
+            guard !parsed.isEmpty else { self.state = .empty; return }
+            self.show(doc, parsed, writers: [])
+        }
+        return
+        #endif
+
         if let hit = Self.cache[track.id] {
             lines = hit.lines; writers = hit.writers; syncedBy = hit.syncedBy; provider = hit.provider
+            spicyCredits = hit.spicy
             state = .ready
             return
         }
-        state = .loading; lines = []; writers = []; syncedBy = nil; provider = nil; pendingCredits = nil
+        state = .loading; lines = []; writers = []; syncedBy = nil; provider = nil; spicyCredits = nil; pendingCredits = nil
+
+        // Lyrics saved on the phone show right away; the search below still runs and replaces them if they changed.
+        let saved = Self.readSaved(track.id)
+        if let saved, let doc = try? JSONDecoder().decode(AMLLDoc.self, from: saved) {
+            let parsed = AMLLParser.parse(doc)
+            if !parsed.isEmpty { show(doc, parsed, writers: doc.SongWriters ?? []) }
+        }
 
         let urls: [URL] = Self.lyricsServers.compactMap { base in
             guard var c = URLComponents(string: base) else { return nil }
@@ -143,8 +208,15 @@ final class AMLLEngine: ObservableObject {
         self.inAppTask = inAppTask
 
         loadTask = Task { [weak self] in
+            // Lyrics synced on the local lyrics server come first, and aren't cached so edits show up.
+            var localDoc: AMLLDoc?
+            var docData: Data?
+            if let data = await LocalLyrics.shared.syllableDoc(title: info.title, artists: info.artists) {
+                localDoc = try? JSONDecoder().decode(AMLLDoc.self, from: data)
+                if localDoc != nil { docData = data }
+            }
             var result: (Data, URLResponse)?
-            for attempt in 0..<(urls.isEmpty ? 0 : urls.count + 1) {
+            for attempt in 0..<(urls.isEmpty || localDoc != nil ? 0 : urls.count + 1) {
                 let url = urls[attempt % urls.count]
                 var req = URLRequest(url: url)
                 req.timeoutInterval = 6
@@ -163,16 +235,22 @@ final class AMLLEngine: ObservableObject {
                let c = try? JSONDecoder().decode(Credits.self, from: d) {
                 self.pendingCredits = (c.SongWriters ?? [], c.SyncedBy, c.Provider)
             }
-            var doc: AMLLDoc?
-            if let (data, resp) = result, (resp as? HTTPURLResponse)?.statusCode == 200,
+            var doc: AMLLDoc? = localDoc
+            if doc != nil {
+                inAppTask.cancel()
+            } else if let (data, resp) = result, (resp as? HTTPURLResponse)?.statusCode == 200,
                let d = try? JSONDecoder().decode(AMLLDoc.self, from: data), d.type == "Syllable" {
                 doc = d
+                docData = data
             } else if let data = await inAppTask.value,
                       let d = try? JSONDecoder().decode(AMLLDoc.self, from: data) {
                 doc = d
+                docData = data
                 print("🎤 AMLL: Wort-Lyrics aus der App (\(d.Provider ?? "?"))")
             }
             guard !Task.isCancelled, self.loadedID == id else { return }
+            // Offline or nothing found this time: the saved lyrics stay.
+            if doc == nil, saved != nil, self.state == .ready { return }
             guard let doc else {
                 if result == nil, !urls.isEmpty { self.loadedID = nil }
                 self.state = .empty
@@ -181,14 +259,54 @@ final class AMLLEngine: ObservableObject {
             let parsed = AMLLParser.parse(doc)
             guard !parsed.isEmpty else { self.state = .empty; return }
             let writers = (doc.SongWriters ?? []).isEmpty ? (self.pendingCredits?.writers ?? []) : doc.SongWriters!
-            Self.cache[id] = (parsed, writers, doc.SyncedBy, doc.Provider)
-            self.lines = parsed
-            self.writers = writers
-            self.syncedBy = doc.SyncedBy
-            self.provider = doc.Provider
-            self.state = .ready
+            if localDoc == nil, await LocalLyrics.shared.reachable {
+                Self.cache[id] = (parsed, writers, doc.SyncedBy, doc.Provider, doc.spicyCredits)
+            }
+            if let docData {
+                let toSave = Self.withWriters(docData, writers)
+                // The same as what's on screen: keep it, so the view doesn't start over.
+                if toSave == saved, self.state == .ready { return }
+                Self.save(toSave, for: id)
+            }
+            self.show(doc, parsed, writers: writers)
             print("🎤 AMLL: \(parsed.count) Zeilen geladen")
         }
+    }
+
+    private func show(_ doc: AMLLDoc, _ parsed: [AMLLLine], writers: [String]) {
+        lines = parsed
+        self.writers = writers
+        syncedBy = doc.SyncedBy
+        provider = doc.Provider
+        spicyCredits = doc.spicyCredits
+        state = .ready
+    }
+
+    // The last lyrics found for each song, kept on the phone so they show at once and without a connection.
+    private static let savedDir: URL = {
+        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("saved-lyrics", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+
+    private static func savedURL(_ id: String) -> URL {
+        let name = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id
+        return savedDir.appendingPathComponent(name + ".json")
+    }
+
+    private static func readSaved(_ id: String) -> Data? { try? Data(contentsOf: savedURL(id)) }
+
+    private static func save(_ data: Data, for id: String) {
+        try? data.write(to: savedURL(id), options: .atomic)
+    }
+
+    // Writers that came from the lyrics server's credits go into the saved copy, so they show offline too.
+    // Keys are sorted so the same lyrics always give the same bytes to compare against.
+    private static func withWriters(_ data: Data, _ writers: [String]) -> Data {
+        guard var obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return data }
+        if !writers.isEmpty, (obj["SongWriters"] as? [String] ?? []).isEmpty { obj["SongWriters"] = writers }
+        return (try? JSONSerialization.data(withJSONObject: obj, options: .sortedKeys)) ?? data
     }
 
     func useFallback(_ parsed: ParsedLyrics?, trackID: String) {
@@ -225,6 +343,7 @@ final class AMLLEngine: ObservableObject {
         writers = pendingCredits?.writers ?? []
         syncedBy = pendingCredits?.syncedBy
         provider = pendingCredits?.provider
+        spicyCredits = nil
         state = .ready
         print("🎤 AMLL: Zeilen-Lyrics der App als Ersatz (\(out.count) Zeilen)")
     }

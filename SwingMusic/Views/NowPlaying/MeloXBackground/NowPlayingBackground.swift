@@ -51,7 +51,7 @@ struct NowPlayingBackground: View {
             palette: flowingLightPalette,
             motionIntensity: motionIntensity,
             saturation: saturation,
-            beatEffectsEnabled: false,
+            beatEffectsEnabled: true,
             isMotionPaused: isMotionPaused
         )
         .frame(width: size.width, height: size.height)

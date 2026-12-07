@@ -3,12 +3,20 @@ import Foundation
 
 enum LyricsSource: String, CaseIterable, Sendable {
     case qq, kugou, netease
+    // Only used to match tracks for Spicy Lyrics; not a provider of its own.
+    case spotify
+    // Only used to check Unison, lrc.red and LRCLIB hits; they are fetched in CommunityLyrics.
+    case unison, lrcRed, lrclib
 
     var displayName: String {
         switch self {
         case .qq: "QQ Music"
         case .kugou: "Kugou"
         case .netease: "NetEase Cloud Music"
+        case .spotify: "Spotify"
+        case .unison: "Unison"
+        case .lrcRed: "lrc.red"
+        case .lrclib: "LRCLIB"
         }
     }
 }

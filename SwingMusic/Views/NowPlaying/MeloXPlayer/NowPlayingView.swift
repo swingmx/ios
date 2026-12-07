@@ -35,6 +35,7 @@ struct NowPlayingView: View {
     @State private var lyricsExitInterruptionDeadline:
         ContinuousClock.Instant?
     @State private var interruptsLyricsExit = false
+    @State private var coverColors: [Color] = []
     @Namespace private var pageArtworkNamespace
 
     static var debugStartPage: NowPlayingPage = .artwork
@@ -58,6 +59,15 @@ struct NowPlayingView: View {
                         beatTimeline:
                             player.currentBeatTimeline,
                         isMotionPaused: page == .lyrics
+                    )
+                }
+
+                if let song = player.currentSong, proxy.size.width <= proxy.size.height {
+                    let _ = AnimatedCover.remember(song)
+                    FullScreenMotionCover(
+                        albumhash: song.albumhash,
+                        isPlaying: player.isPlaying,
+                        visible: page == .artwork
                     )
                 }
 
@@ -102,6 +112,10 @@ struct NowPlayingView: View {
                         .accessibilityLabel("")
                 }
             }
+        }
+        .environment(\.heartParticleColors, coverColors)
+        .task(id: player.currentSong?.artworkURL) {
+            coverColors = await CoverPalette.load(player.currentSong?.artworkURL)
         }
         .keepsScreenAwake(keepsPlayerScreenAwake)
         .preferredColorScheme(.dark)

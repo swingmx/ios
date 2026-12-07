@@ -160,58 +160,68 @@ struct EqualizerSheet: View {
     }
 }
 
+// Built like a Settings screen: an inset grouped list with the switch, the five bands as vertical
+// sliders on one card, and the presets as a checkmark list, as in the Music settings.
 struct EqualizerView: View {
     var isSheet = false
     @ObservedObject var eq = Equalizer.shared
     @Environment(\.dismiss) private var dismiss
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("Equalizer", isOn: $eq.enabled.animation(.smooth))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 26))
-                Text("Adjusts the sound for all songs.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 16)
+    private var isFlat: Bool { eq.bands.allSatisfy { $0 == 0 } }
 
-                VStack(spacing: 18) {
-                    HStack {
-                        Text(eq.selectedPreset?.name ?? (eq.bands.allSatisfy { $0 == 0 } ? "Flat" : "Custom"))
-                            .font(.headline)
-                        Spacer()
-                    }
-                    EqualizerGraph(bands: $eq.bands, labels: eq.bandLabels, enabled: eq.enabled) {
-                        eq.selectedPreset = nil
-                    }
-                    .frame(height: 250)
-                    presetChips
-                }
-                .padding(16)
-                .glassEffect(.regular, in: .rect(cornerRadius: 26))
-                .padding(.top, 20)
-                .disabled(!eq.enabled)
-                .opacity(eq.enabled ? 1 : 0.4)
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Equalizer", isOn: $eq.enabled.animation(.smooth))
+            } footer: {
+                Text("Shapes the sound of every song, streamed or downloaded.")
             }
-            .frame(maxWidth: 600)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+
+            Section {
+                EQBands(bands: $eq.bands, labels: eq.bandLabels) { eq.selectedPreset = nil }
+                    .frame(height: 260)
+                    .padding(.vertical, 8)
+                    .disabled(!eq.enabled)
+                    .opacity(eq.enabled ? 1 : 0.4)
+            } header: {
+                HStack {
+                    Text(eq.selectedPreset?.name ?? (isFlat ? "Flat" : "Custom"))
+                    Spacer()
+                    Button("Reset") {
+                        withAnimation(.smooth(duration: 0.35)) {
+                            if let flat = Equalizer.presets.first(where: { $0.id == "flat" }) { eq.applyPreset(flat) }
+                        }
+                    }
+                    .font(.subheadline)
+                    .textCase(nil)
+                    .disabled(!eq.enabled || isFlat)
+                }
+            }
+
+            Section("Presets") {
+                ForEach(Equalizer.presets) { preset in
+                    Button {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(.smooth(duration: 0.4)) { eq.applyPreset(preset) }
+                    } label: {
+                        HStack {
+                            Text(preset.name).foregroundStyle(.primary)
+                            Spacer()
+                            if eq.selectedPreset == preset {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .contentShape(.rect)
+                    }
+                    .disabled(!eq.enabled)
+                }
+            }
         }
-        .background(Color(.systemGroupedBackground))
         .navigationTitle("Equalizer")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Reset") {
-                    withAnimation(.smooth(duration: 0.35)) {
-                        if let flat = Equalizer.presets.first(where: { $0.id == "flat" }) { eq.applyPreset(flat) }
-                    }
-                }
-                .disabled(!eq.enabled || eq.bands.allSatisfy { $0 == 0 })
-            }
             if isSheet {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", role: .confirm) { dismiss() }
@@ -219,33 +229,90 @@ struct EqualizerView: View {
             }
         }
     }
+}
 
-    private var presetChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                ForEach(Equalizer.presets) { preset in
-                    let selected = eq.selectedPreset == preset
-                    Button {
-                        UISelectionFeedbackGenerator().selectionChanged()
-                        withAnimation(.smooth(duration: 0.4)) { eq.applyPreset(preset) }
-                    } label: {
-                        Text(preset.name)
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .foregroundStyle(selected ? Color.white : Color.primary)
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(selected ? .regular.tint(Color.appAccent).interactive() : .regular.interactive(), in: .capsule)
+// Five vertical sliders in the system's slider style: a thin track, the tint filling from the 0 dB
+// line to the value, a round white knob, the gain above and the frequency below. A soft curve through
+// the knobs shows the overall shape.
+struct EQBands: View {
+    @Binding var bands: [Float]
+    let labels: [String]
+    var onEdit: () -> Void = {}
+    private let range: ClosedRange<Float> = -12...12
+    @State private var dragging: Int?
+
+    var body: some View {
+        GeometryReader { geo in
+            let topH: CGFloat = 26, bottomH: CGFloat = 24, knob: CGFloat = 28
+            let w = geo.size.width
+            let trackTop = topH + knob / 2
+            let trackH = geo.size.height - topH - bottomH - knob
+            let xs = (0..<bands.count).map { w * (CGFloat($0) + 0.5) / CGFloat(bands.count) }
+            let y: (Float) -> CGFloat = { v in
+                trackTop + trackH * (1 - CGFloat((v - range.lowerBound) / (range.upperBound - range.lowerBound)))
+            }
+            let zeroY = y(0)
+            let points = zip(xs, bands).map { CGPoint(x: $0, y: y($1)) }
+
+            ZStack(alignment: .topLeading) {
+                // 0 dB line
+                Path { p in p.move(to: CGPoint(x: 0, y: zeroY)); p.addLine(to: CGPoint(x: w, y: zeroY)) }
+                    .stroke(Color.secondary.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+
+                EqualizerGraph.curvePath(points, width: w)
+                    .stroke(Color.accentColor.opacity(0.3), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+
+                ForEach(points.indices, id: \.self) { i in
+                    let p = points[i]
+                    // track
+                    Capsule().fill(Color(.systemFill))
+                        .frame(width: 4, height: trackH)
+                        .position(x: p.x, y: trackTop + trackH / 2)
+                    // fill from 0 dB to the value
+                    Capsule().fill(Color.accentColor)
+                        .frame(width: 4, height: max(4, abs(p.y - zeroY)))
+                        .position(x: p.x, y: (p.y + zeroY) / 2)
+                    // knob
+                    Circle().fill(.white)
+                        .frame(width: knob, height: knob)
+                        .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
+                        .scaleEffect(dragging == i ? 1.12 : 1)
+                        .position(p)
+                    Text(EqualizerView.gainText(bands[i]))
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(dragging == i ? Color.accentColor : .secondary)
+                        .position(x: p.x, y: topH / 2)
+                    Text(labels[i] + " Hz")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .position(x: p.x, y: geo.size.height - bottomH / 2)
                 }
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-            }
+            .contentShape(.rect)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        let i = dragging ?? min(bands.count - 1, max(0, Int(g.startLocation.x / (w / CGFloat(bands.count)))))
+                        if dragging == nil {
+                            withAnimation(.snappy(duration: 0.2)) { dragging = i }
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                        let frac = 1 - (g.location.y - trackTop) / trackH
+                        let v = (range.lowerBound + Float(min(max(frac, 0), 1)) * (range.upperBound - range.lowerBound)).rounded()
+                        if v != bands[i] {
+                            bands[i] = v
+                            onEdit()
+                            v == 0 ? UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                   : UISelectionFeedbackGenerator().selectionChanged()
+                        }
+                    }
+                    .onEnded { _ in withAnimation(.snappy(duration: 0.25)) { dragging = nil } }
+            )
+            .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.85), value: bands)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Equalizer bands")
+            .accessibilityValue(zip(labels, bands).map { "\($0) hertz \(EqualizerView.gainText($1))" }.joined(separator: ", "))
         }
-        .padding(.horizontal, -16)
-        .contentMargins(.horizontal, 16, for: .scrollContent)
     }
 }
 

@@ -62,6 +62,13 @@ struct NowPlayingArtworkPage: View {
                             url: song.largeArtworkURL,
                             cornerRadius: 12
                         )
+                        .overlay {
+                            MotionArtworkOverlay(
+                                albumhash: song.albumhash,
+                                isPlaying: player.isPlaying,
+                                cornerRadius: 12
+                            )
+                        }
                         .frame(
                             width: displayedArtworkSize,
                             height: displayedArtworkSize
@@ -145,10 +152,7 @@ struct NowPlayingArtworkPage: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    NowPlayingSongActions(
-                        song: song,
-                        showsFavoriteButton: false
-                    )
+                    NowPlayingSongActions(song: song)
                 }
             }
             .padding(.bottom, NowPlayingBottomControls.coreHeight)

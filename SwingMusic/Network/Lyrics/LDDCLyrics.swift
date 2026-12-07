@@ -39,6 +39,24 @@ actor LDDCLyrics {
     private enum Outcome: Sendable { case found(Found), none, failed }
 
     private func resolve(_ t: Track) async -> Data? {
+        // Spicy Lyrics, Unison, the AMLL TTML DB, Apple's word syncs via lrc.red, LRCLIB's word syncs and
+        // Apple's line syncs via lrc.red, asked together and taken in that order.
+        async let spicy = SpicyLyrics.shared.syllableDoc(for: t)
+        async let unison = CommunityLyrics.unison(t)
+        async let amll = CommunityLyrics.amllDB(t)
+        async let lrcRed = CommunityLyrics.lrcRed(t)
+        async let lrclib = CommunityLyrics.lrclibWords(t)
+        var first = await spicy
+        if first == nil { first = await unison }
+        if first == nil { first = await amll }
+        let red = first == nil ? await lrcRed : nil
+        if first == nil, let red, red.word { first = red.doc }
+        if first == nil { first = await lrclib }
+        if first == nil { first = red?.doc }
+        if let doc = first {
+            Self.writeCache(Self.cacheKey(t), doc)
+            return doc
+        }
         let q = LyricsMatcher.Query(title: t.title, artists: t.artists, album: t.album, durationMs: t.duration * 1000)
         let artistTitle = "\(t.artists.first ?? "") - \(t.title)"
 
@@ -105,6 +123,8 @@ actor LDDCLyrics {
 
     private enum CacheResult { case hit(Data), miss }
     private static let missTTL: TimeInterval = 3 * 24 * 3600
+    // Spicy Lyrics' terms allow keeping lyrics for 30 days before fetching them again.
+    private static let hitTTL: TimeInterval = 30 * 24 * 3600
 
     private static let dir: URL = {
         let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -114,13 +134,15 @@ actor LDDCLyrics {
     }()
 
     private static func cacheKey(_ t: Track) -> String {
-        let raw = "v1|\(t.title.lowercased())|\(t.artists.first?.lowercased() ?? "")|\(t.duration)"
+        let raw = "v6|\(t.title.lowercased())|\(t.artists.first?.lowercased() ?? "")|\(t.duration)"
         return SHA256.hash(data: Data(raw.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func readCache(_ key: String) -> CacheResult? {
         let hit = dir.appendingPathComponent(key + ".json")
-        if let d = try? Data(contentsOf: hit) { return .hit(d) }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: hit.path),
+           let date = attrs[.modificationDate] as? Date, Date().timeIntervalSince(date) < hitTTL,
+           let d = try? Data(contentsOf: hit) { return .hit(d) }
         let miss = dir.appendingPathComponent(key + ".none")
         if let attrs = try? FileManager.default.attributesOfItem(atPath: miss.path),
            let date = attrs[.modificationDate] as? Date, Date().timeIntervalSince(date) < missTTL {

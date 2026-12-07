@@ -35,6 +35,12 @@
 	<true/>
 	<key>SMReleaseChannel</key>
 	<string>Beta</string>
+	<key>SpicyLyricsKey</key>
+	<string>$(SPICY_LYRICS_KEY)</string>
+	<key>SpotifyClientID</key>
+	<string>$(SPOTIFY_CLIENT_ID)</string>
+	<key>SpotifyClientSecret</key>
+	<string>$(SPOTIFY_CLIENT_SECRET)</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

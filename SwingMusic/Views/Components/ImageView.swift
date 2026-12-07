@@ -4,6 +4,12 @@ enum ImageDiskCache {
     private static let browseDir: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let d = base.appendingPathComponent("ImageCache", isDirectory: true)
+        // Cached pictures never expire, so a fixed one on the server (artist photos that were only
+        // Deezer's gray placeholder) needs the browse cache emptied once. It refills as pages open.
+        if UserDefaults.standard.integer(forKey: "imageCacheVersion") < 2 {
+            try? FileManager.default.removeItem(at: d)
+            UserDefaults.standard.set(2, forKey: "imageCacheVersion")
+        }
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()

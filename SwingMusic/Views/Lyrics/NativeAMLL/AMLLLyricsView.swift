@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import Combine
 import CoreText
+import ImageIO
 
 private enum MeloXLayout {
     static let fontSize: CGFloat = 36
@@ -156,6 +157,18 @@ private enum LayerBlur {
         } else {
             layer.setValue(radius, forKeyPath: "filters.gaussianBlur.inputRadius")
         }
+    }
+}
+
+// Eases off once the phone warms up, before iOS throttles it and the frame rate falls unevenly:
+// steady 60 Hz when warm, and without the blur on the other lines when hot.
+enum AMLLHeat {
+    static var hot: Bool { ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue }
+
+    static var frameRate: CAFrameRateRange {
+        ProcessInfo.processInfo.thermalState == .nominal
+            ? CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            : CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
     }
 }
 
@@ -607,7 +620,7 @@ private final class AMLLGroupNode {
     func setTransform(top: Double, force: Bool, delay: Double, active: Bool, opacity: Double, blur: Double, playing: Bool) {
         isActive = active
         targetOpacity = opacity
-        targetBlur = min(5, blur)
+        targetBlur = AMLLHeat.hot ? 0 : min(5, blur)
         let mainScale: Double = (!active && playing) ? MeloXLayout.deselectedScale * 100 : 100
         let bgScale: Double = mainScale
         main.gradient = active
@@ -660,6 +673,7 @@ private final class AMLLGroupNode {
         a.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + max(0, delay)
         a.fillMode = .backwards
         a.isRemovedOnCompletion = true
+        a.preferredFrameRateRange = AMLLHeat.frameRate
         animationSerial &+= 1
         layer.add(a, forKey: "y\(animationSerial)")
     }
@@ -823,9 +837,10 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
     var bottomInset: CGFloat = 0 { didSet { if oldValue != bottomInset { needsLayout = true } } }
 
     private var source: [AMLLLine] = []
-    private var credits: [String] = []
+    private var credits = AMLLCredits()
     private var groups: [AMLLGroupNode] = []
     private var creditsGroup: AMLLGroupNode?
+    private var creditLinks: [AMLLCreditLink] = []
     private var dots: AMLLInterludeDots?
     private var builtWidth: CGFloat = 0
     private var em: CGFloat = 30
@@ -856,6 +871,7 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
     private var idleFrames = 0
 
     override init(frame: CGRect) {
+        Diag.amllViews += 1
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
@@ -864,6 +880,15 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
         playing = player.playing
 
         player.$time.receive(on: RunLoop.main).sink { [weak self] t in self?.receiveTime(t) }.store(in: &bag)
+        NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.link?.preferredFrameRateRange = AMLLHeat.frameRate
+                self.needsLayout = true
+                self.wake()
+            }
+            .store(in: &bag)
         player.$playing.receive(on: RunLoop.main).sink { [weak self] p in self?.receivePlaying(p) }.store(in: &bag)
 
         scroller.delegate = self
@@ -877,7 +902,7 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    deinit { link?.invalidate() }
+    deinit { link?.invalidate(); Diag.amllViews -= 1 }
 
     private var now: Double {
         if debugFakePlay { return playing ? anchorTime + (CACurrentMediaTime() - anchorHost) : anchorTime }
@@ -891,7 +916,10 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
         let hostNow = CACurrentMediaTime()
         if let last = lastReceived {
             let expected = last.t + (playing ? hostNow - last.host : 0)
-            if abs(t - expected) > 0.35 { isSeeking = true }
+            // Only a jump back or ahead of real time is a seek. Falling behind (buffering, or a late
+            // update while the main thread is busy scrolling) used to count too and threw the user's
+            // scroll back to the current line.
+            if t < last.t - 0.3 || t > expected + 0.5 { isSeeking = true }
         }
         lastReceived = (t, hostNow)
         wake()
@@ -915,7 +943,7 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
         wake()
     }
 
-    func setContent(lines: [AMLLLine], credits: [String]) {
+    func setContent(lines: [AMLLLine], credits: AMLLCredits) {
         guard lines.map(\.id) != source.map(\.id) || credits != self.credits else { return }
         source = lines
         self.credits = credits
@@ -954,9 +982,11 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
 
         if credits.isEmpty {
             creditsGroup = nil
+            creditLinks = []
         } else {
-            let g = AMLLCreditsGroup.make(lines: credits, em: em, padX: padX, width: W)
+            let (g, links) = AMLLCreditsGroup.make(credits: credits, em: em, padX: padX, width: W)
             creditsGroup = g
+            creditLinks = links
             layer.addSublayer(g.layer)
         }
 
@@ -980,7 +1010,7 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
         if window != nil {
             if link == nil {
                 let l = CADisplayLink(target: AMLLWeakTarget(self), selector: #selector(AMLLWeakTarget.tick(_:)))
-                l.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                l.preferredFrameRateRange = AMLLHeat.frameRate
                 l.add(to: .main, forMode: .common)
                 link = l
                 lastTick = 0
@@ -997,6 +1027,7 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
     }
 
     fileprivate func tick(_ link: CADisplayLink) {
+        Diag.amllTicks += 1
         let dt = lastTick == 0 ? 1.0 / 60 : min(0.1, link.timestamp - lastTick)
         lastTick = link.timestamp
         guard !groups.isEmpty else { return }
@@ -1043,7 +1074,10 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
 
         var layout = false
         if seeking {
-            buffered = hot
+            // Lines often overlap: one still ending shouldn't hold the scroll back from the line that
+            // was tapped. It stays lit in `hot` until it ends.
+            let current = hot.filter { groups[$0].start <= t }.max()
+            buffered = current.map { c in hot.filter { $0 >= c } } ?? hot
             if let m = buffered.min() {
                 scrollToIndex = m
             } else {
@@ -1218,6 +1252,9 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
             guard let self, !self.scroller.isTracking, !self.scroller.isDecelerating else { return }
             self.isUserScrolling = false
             self.scrollOffset = 0
+            // Glide back as one list, like after a seek. With the usual per-line delays the far lines
+            // stayed behind and slid over the near ones on the way back.
+            self.seekLayout = true
             self.needsLayout = true
             self.wake()
         }
@@ -1239,6 +1276,7 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
     }
 
     func scrollViewDidEndDragging(_ sv: UIScrollView, willDecelerate: Bool) {
+        print("🩺 Lyrics-Scroll: offset \(Int(sv.contentOffset.y)), content \(Int(sv.contentSize.height)), view \(Int(bounds.height)), min \(Int(scrollMin)), max \(Int(scrollMax)), Zeilen \(groups.count), aktiv \(scrollToIndex)")
         if !willDecelerate { restartScrollReset() }
     }
 
@@ -1247,6 +1285,14 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
     }
 
     @objc private func onTap(_ g: UITapGestureRecognizer) {
+        if let c = creditsGroup, !c.layer.isHidden {
+            let p = layer.convert(g.location(in: self), to: c.layer)
+            if let link = creditLinks.first(where: { $0.frame.contains(p) }) {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                UIApplication.shared.open(link.url)
+                return
+            }
+        }
         let y = g.location(in: self).y
         for grp in groups where !grp.layer.isHidden {
             let top = CGFloat(grp.posY.position)
@@ -1255,7 +1301,10 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
                 scrollResetWork?.cancel()
                 isUserScrolling = false
                 scrollOffset = 0
+                // A tap on a line close by is too small a jump for receiveTime to call it a seek.
+                isSeeking = true
                 player.seek(max(0, grp.start))
+                wake()
                 return
             }
         }
@@ -1271,37 +1320,143 @@ private final class AMLLWeakTarget: NSObject {
     }
 }
 
+private struct AMLLCreditLink {
+    let frame: CGRect
+    let url: URL
+}
+
 private enum AMLLCreditsGroup {
-    static func make(lines: [String], em: CGFloat, padX: CGFloat, width: CGFloat) -> AMLLGroupNode {
-        let font = AMLLFont.semibold(em * 0.47)
-        let lh = ceil(font.lineHeight)
-        let maxW = width - padX * 2
-        let h = CGFloat(lines.count) * (lh + 4)
-        let main = AMLLLineNode(words: [], isBG: false, duet: false, fontSize: 13, maxWidth: maxW)
-        let text = CALayer()
-        text.contentsScale = UIScreen.main.scale
+    private static var avatars: [URL: Data] = [:]
+
+    // One line of text as a layer.
+    private static func text(_ s: String, font: UIFont, alpha: Float, underline: Bool = false, maxW: CGFloat) -> CALayer {
+        var attrs = TextImage.attributes(font, color: .white)
+        if underline { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        let size = (s as NSString).boundingRect(with: CGSize(width: maxW, height: .greatestFiniteMagnitude),
+                                                options: [.usesLineFragmentOrigin], attributes: attrs, context: nil).size
+        let w = min(maxW, ceil(size.width)), h = ceil(size.height)
         let fmt = UIGraphicsImageRendererFormat.preferred()
         fmt.opaque = false
-        text.contents = UIGraphicsImageRenderer(size: CGSize(width: maxW, height: h), format: fmt).image { _ in
-            for (i, s) in lines.enumerated() {
-                (s as NSString).draw(
-                    in: CGRect(x: 0, y: CGFloat(i) * (lh + 4), width: maxW, height: lh + 2),
-                    withAttributes: TextImage.attributes(font, color: UIColor.white.withAlphaComponent(0.6))
-                )
-            }
+        let l = CALayer()
+        l.contentsScale = UIScreen.main.scale
+        l.contents = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: fmt).image { _ in
+            (s as NSString).draw(with: CGRect(x: 0, y: 0, width: w, height: h), options: [.usesLineFragmentOrigin],
+                                 attributes: attrs, context: nil)
         }.cgImage
-        text.frame = CGRect(x: padX + em * 0.7, y: 4 + em * 0.7, width: maxW, height: h)
+        l.frame = CGRect(x: 0, y: 0, width: w, height: h)
+        l.opacity = alpha
+        return l
+    }
+
+    // Profile pictures can be animated (Discord avatars whose hash starts with "a_"), and play like in
+    // the extension, where the browser animates them.
+    private static func avatar(_ url: URL, size: CGFloat) -> CALayer {
+        let l = CALayer()
+        l.frame = CGRect(x: 0, y: 0, width: size, height: size)
+        l.cornerRadius = size / 2
+        l.masksToBounds = true
+        l.contentsGravity = .resizeAspectFill
+        l.contentsScale = UIScreen.main.scale
+        if let data = avatars[url] {
+            show(data, in: l)
+            return l
+        }
+        l.opacity = 0
+        var fetch = url
+        if url.lastPathComponent.hasPrefix("a_"), var c = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            c.queryItems = (c.queryItems ?? []).filter { $0.name != "animated" } + [URLQueryItem(name: "animated", value: "true")]
+            fetch = c.url ?? url
+        }
+        Task { @MainActor [weak l] in
+            guard let (data, _) = try? await URLSession.shared.data(from: fetch),
+                  UIImage(data: data) != nil || CGImageSourceCreateWithData(data as CFData, nil) != nil else { return }
+            avatars[url] = data
+            guard let l else { return }
+            show(data, in: l)
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0; fade.toValue = 1; fade.duration = 0.25
+            l.add(fade, forKey: "fade")
+            l.opacity = 1
+        }
+        return l
+    }
+
+    private static func show(_ data: Data, in l: CALayer) {
+        if let src = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(src) > 1 {
+            CGAnimateImageDataWithBlock(data as CFData, nil) { [weak l] _, frame, stop in
+                guard let l else { stop.pointee = true; return }
+                l.contents = frame
+            }
+        } else {
+            l.contents = UIImage(data: data)?.cgImage
+        }
+    }
+
+    static func make(credits: AMLLCredits, em: CGFloat, padX: CGFloat, width: CGFloat) -> (AMLLGroupNode, [AMLLCreditLink]) {
+        let maxW = width - padX * 2
+        let box = CALayer()
+        var y: CGFloat = 0
+        var links: [AMLLCreditLink] = []
+        func add(_ l: CALayer, gap: CGFloat = 4) {
+            l.frame.origin = CGPoint(x: 0, y: y)
+            box.addSublayer(l)
+            y += l.frame.height + gap
+        }
+
+        let creditFont = AMLLFont.semibold(em * 0.47)
+        if let w = credits.writers { add(text(w, font: creditFont, alpha: 0.6, maxW: maxW)) }
+        if let spicy = credits.spicy {
+            for s in credits.lines { add(text(s, font: AMLLFont.semibold(em * 0.34), alpha: 0.5, maxW: maxW), gap: em * 0.25) }
+            let info = AMLLFont.semibold(em * 0.35)
+            if let note = spicy.note { add(text(note, font: info, alpha: 0.5, maxW: maxW), gap: 3) }
+            let bold = AMLLFont.bold(em * 0.35)
+            for p in spicy.profiles {
+                let row = CALayer()
+                // "Made by", the picture, then "@name".
+                let label = text(p.label + " ", font: info, alpha: 0.5, maxW: maxW)
+                let side = ceil(info.lineHeight * 1.45)
+                let h = max(label.frame.height, side)
+                label.frame.origin = CGPoint(x: 0, y: (h - label.frame.height) / 2)
+                row.addSublayer(label)
+                var x = label.frame.maxX
+                if let a = p.avatar {
+                    let pic = avatar(a, size: side)
+                    pic.frame.origin = CGPoint(x: x, y: (h - side) / 2)
+                    row.addSublayer(pic)
+                    x = pic.frame.maxX + 5
+                }
+                let name = text("@" + p.name, font: bold, alpha: 0.55, underline: p.url != nil, maxW: maxW - x)
+                name.frame.origin = CGPoint(x: x, y: (h - name.frame.height) / 2)
+                row.addSublayer(name)
+                let rowW = name.frame.maxX
+                row.frame = CGRect(x: 0, y: 0, width: rowW, height: h)
+                let rowY = y
+                add(row, gap: 3)
+                if let url = p.url {
+                    // The picture and the name both open the profile.
+                    let hit = CGRect(x: label.frame.maxX, y: rowY, width: rowW - label.frame.maxX, height: h)
+                    links.append(AMLLCreditLink(frame: hit.insetBy(dx: -6, dy: -6), url: url))
+                }
+            }
+        } else {
+            for s in credits.lines { add(text(s, font: creditFont, alpha: 0.6, maxW: maxW)) }
+        }
+
+        let h = max(0, y - 4)
+        let x0 = padX + em * 0.7, y0 = 4 + em * 0.7
+        box.frame = CGRect(x: x0, y: y0, width: maxW, height: h)
+        let main = AMLLLineNode(words: [], isBG: false, duet: false, fontSize: 13, maxWidth: maxW)
         let g = AMLLGroupNode(main: main, bg: nil, start: .infinity, end: .infinity, em: em, padX: padX, width: width, isCredits: true)
         g.main.layer.isHidden = true
-        g.layer.addSublayer(text)
+        g.layer.addSublayer(box)
         g.fixedHeight = h + 8
-        return g
+        return (g, links.map { AMLLCreditLink(frame: $0.frame.offsetBy(dx: x0, dy: y0), url: $0.url) })
     }
 }
 
 private struct AMLLPlayerRepresentable: UIViewRepresentable {
     let lines: [AMLLLine]
-    let credits: [String]
+    let credits: AMLLCredits
     let bottomInset: CGFloat
 
     func makeUIView(context: Context) -> AMLLPlayerUIView {
@@ -1353,7 +1508,7 @@ struct NativeAMLLLyricsView: View {
             Group {
                 switch engine.state {
                 case .ready:
-                    AMLLPlayerRepresentable(lines: engine.lines, credits: creditLines, bottomInset: bottomInset)
+                    AMLLPlayerRepresentable(lines: engine.lines, credits: credits, bottomInset: bottomInset)
                         .mask(
                             LinearGradient(stops: [
                                 .init(color: .clear, location: 0),
@@ -1414,15 +1569,18 @@ struct NativeAMLLLyricsView: View {
         .background(AppLyricsListener { appLyrics = $0; DispatchQueue.main.async { applyFallback() } })
     }
 
-    private var creditLines: [String] {
-        var out: [String] = []
-        if !engine.writers.isEmpty { out.append("Written by: " + engine.writers.joined(separator: ", ")) }
-        if let by = engine.syncedBy {
-            out.append("Synced by " + by)
+    private var credits: AMLLCredits {
+        var c = AMLLCredits()
+        if !engine.writers.isEmpty { c.writers = "Written by: " + engine.writers.joined(separator: ", ") }
+        if let spicy = engine.spicyCredits {
+            c.spicy = spicy
+            c.lines = ["Provided by: " + (engine.provider ?? "Spicy Lyrics")]
+        } else if let by = engine.syncedBy {
+            c.lines = ["Synced by " + by]
         } else if let p = engine.provider, !p.isEmpty {
-            out.append("Lyrics provided by " + p)
+            c.lines = ["Lyrics provided by " + p]
         }
-        return out
+        return c
     }
 }
 

@@ -33,6 +33,7 @@ struct AlbumsGridView: View {
             }
             .padding(.horizontal, 16).padding(.bottom, 100)
         }
+        .trackSwipeContainer()
         .squeezeMiniPlayer(state)
         .background { AmbientBackground() }
         .navigationTitle("Albums")
@@ -87,6 +88,7 @@ struct ArtistsGridView: View {
             }
             .padding(.horizontal, 16).padding(.bottom, 100)
         }
+        .trackSwipeContainer()
         .squeezeMiniPlayer(state)
         .background { AmbientBackground() }
         .navigationTitle("Artists")
@@ -137,6 +139,7 @@ struct FavoriteTracksView: View {
             }
             .padding(.bottom, 100)
         }
+        .trackSwipeContainer()
         .squeezeMiniPlayer(state)
         .background { AmbientBackground() }
         .detailScrollTitle("Favorite Songs", after: 70)
@@ -171,6 +174,7 @@ struct FavoriteAlbumsGridView: View {
                 ProgressView().tint(.secondary).padding(.vertical, 20)
             }
         }
+        .trackSwipeContainer()
         .squeezeMiniPlayer(state)
         .background { AmbientBackground() }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -206,6 +210,7 @@ struct FavoriteArtistsGridView: View {
                 ProgressView().tint(.secondary).padding(.vertical, 20)
             }
         }
+        .trackSwipeContainer()
         .squeezeMiniPlayer(state)
         .background { AmbientBackground() }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -227,6 +232,7 @@ struct RecentlyAddedView: View {
             }
             .padding(.horizontal, 16).padding(.bottom, 100)
         }
+        .trackSwipeContainer()
         .squeezeMiniPlayer(state)
         .background { AmbientBackground() }
         .navigationTitle("Recently Added")

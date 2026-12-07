@@ -26,6 +26,7 @@ struct MixDetailView: View {
                 Color.clear.frame(height: 100)
             }
         }
+        .trackSwipeContainer()
         .squeezeMiniPlayer(state)
         .detailBackground(bgImage)
         .detailScrollTitle(mix.title, after: 260)

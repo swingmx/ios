@@ -8,7 +8,6 @@ struct NowPlayingSongActions: View {
 
     @State private var isFavorite = false
     @State private var showSleepTimer = false
-    @State private var showEqualizer = false
     @State private var showPlaylistSheet = false
     @ObservedObject private var sleepTimer = SleepTimer.shared
 
@@ -24,11 +23,6 @@ struct NowPlayingSongActions: View {
         .sheet(isPresented: $showSleepTimer) {
             SleepTimerSheet()
                 .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $showEqualizer) {
-            EqualizerSheet()
-                .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showPlaylistSheet) {
@@ -51,10 +45,10 @@ struct NowPlayingSongActions: View {
                 }
             }
         } label: {
-            Image(systemName: isFavorite ? "heart.fill" : "heart")
+            // A new heart per song, so the next song's saved state arriving doesn't celebrate.
+            FavoriteHeart(isFavorite: isFavorite, on: .pink, off: .white)
+                .id(song.id)
                 .font(.title3.weight(.medium))
-                .foregroundStyle(isFavorite ? Color.pink : .white)
-                .symbolEffect(.bounce, value: isFavorite)
                 .frame(width: 40, height: 40)
                 .background(.white.opacity(0.13), in: .circle)
                 .contentShape(.circle)
@@ -106,11 +100,6 @@ struct NowPlayingSongActions: View {
                 )
             }
 
-            Button {
-                showEqualizer = true
-            } label: {
-                Label("Equalizer", systemImage: "slider.vertical.3")
-            }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.title3.weight(.medium))

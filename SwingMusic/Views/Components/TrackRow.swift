@@ -63,6 +63,7 @@ enum TrackMenuRules {
 struct TrackRow: View {
     let track: Track
     @Environment(\.trackListContext) private var listContext
+    @Environment(\.wideTrackColumns) private var wide
     @ObservedObject var downloadManager = DownloadManager.shared
     var num: Int? = nil
     var active: Bool = false
@@ -113,11 +114,15 @@ struct TrackRow: View {
                         }
                     }
 
-                    Spacer(minLength: 8)
+                    if wide {
+                        wideColumns
+                    } else {
+                        Spacer(minLength: 8)
 
-                    Text(track.duration.mmss)
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        Text(track.duration.mmss)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .contentShape(Rectangle())
             }
@@ -167,30 +172,62 @@ struct TrackRow: View {
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
-        .pullActions(
-            leading: PullAction(label: "Add to queue", icon: "text.badge.plus", armedColor: .green) {
-                AudioPlayer.shared.addLast(track)
-            },
-            trailing: favoritePullAction
-        )
+        // The system's own swipe actions: left to right adds to the queue, right to left toggles the
+        // favorite; a full swipe does it at once. Outside a List they need the scroll view's
+        // trackSwipeContainer().
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button { AudioPlayer.shared.addLast(track) } label: {
+                Label("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+            }
+            .tint(.indigo)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            let isFavorite = state.isTrackFavorite(track)
+            Button {
+                Task { await state.setTrackFavorite(track, !isFavorite) }
+            } label: {
+                Label(isFavorite ? "Unfavorite" : "Favorite", systemImage: isFavorite ? "heart.slash.fill" : "heart.fill")
+            }
+            .tint(.pink)
+        }
     }
 
+
     @Environment(AppState.self) var state
+
+    // Column widths on wide screens.
+    static let albumColumn: CGFloat = 220
+    static let durationColumn: CGFloat = 64
+
+    // The album only where songs come from several (playlists, which show artwork); on an album
+    // screen it would repeat on every line. No column headers: the values speak for themselves.
+    @ViewBuilder
+    private var wideColumns: some View {
+        Spacer(minLength: 8)
+        if showArt {
+            Text(track.album)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .frame(width: Self.albumColumn, alignment: .leading)
+        }
+        HStack(spacing: 6) {
+            if state.isTrackFavorite(track) {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.appAccent)
+            }
+            Text(track.duration.mmss)
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .frame(width: Self.durationColumn, alignment: .trailing)
+    }
 
     private func viewArtist(_ a: TrackArtist) {
         state.navigationTarget = .artist(Artist(stub: a.artisthash, name: a.name))
     }
 
-    private var favoritePullAction: PullAction {
-        let isFavorite = state.isTrackFavorite(track)
-        return PullAction(
-            label: isFavorite ? "Remove" : "Add to favorites",
-            icon: isFavorite ? "heart.slash.fill" : "heart.fill",
-            armedColor: .red
-        ) {
-            Task { await state.setTrackFavorite(track, !isFavorite) }
-        }
-    }
 
     @ViewBuilder
     private var downloadIndicator: some View {
@@ -219,16 +256,36 @@ struct TrackRow: View {
 
 // The playing track's marker: the system waveform, moving while audio plays and still when paused.
 // Only the active row creates one, so only that row follows the player's state.
+// The playing song's mark next to its title: four bars that jump with the music's kicks, read from
+// the player's bass tap (BeatTap), each a few hundredths of a second behind the one before, so it
+// reads like a little level meter. One Canvas redrawn 20 times a second, only while playing.
 struct NowPlayingIndicator: View {
     var color: Color = .accentColor
     @ObservedObject private var player = AudioPlayer.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let shape: [Double] = [0.75, 1, 0.85, 0.6]
 
     var body: some View {
-        Image(systemName: "waveform")
-            .font(.body.weight(.semibold))
-            .foregroundStyle(color)
-            .symbolEffect(.variableColor.iterative.dimInactiveLayers, options: .repeating, isActive: player.playing)
-            .accessibilityLabel(player.playing ? "Now playing" : "Paused")
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !player.playing || reduceMotion)) { ctx in
+            let t = player.smoothTime(at: ctx.date)
+            let levels = Self.shape.indices.map { i -> Double in
+                guard player.playing, !reduceMotion else { return 0.35 }
+                let p = player.beatPulse(at: t - Double(i) * 0.05)
+                return 0.22 + 0.78 * p * Self.shape[i]
+            }
+            Canvas { gc, size in
+                let n = CGFloat(levels.count), gap: CGFloat = 2.5
+                let w = (size.width - gap * (n - 1)) / n
+                for (i, level) in levels.enumerated() {
+                    let h = max(w, size.height * CGFloat(level))
+                    let r = CGRect(x: CGFloat(i) * (w + gap), y: size.height - h, width: w, height: h)
+                    gc.fill(Path(roundedRect: r, cornerRadius: w / 2), with: .color(color))
+                }
+            }
+        }
+        .frame(width: 18, height: 16)
+        .accessibilityElement()
+        .accessibilityLabel(player.playing ? "Now playing" : "Paused")
     }
 }
 

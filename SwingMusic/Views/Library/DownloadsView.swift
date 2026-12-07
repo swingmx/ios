@@ -42,16 +42,12 @@ struct DownloadsView: View {
                                 TrackRow(track: track, num: i + 1, active: state.isCurrentTrack(track)) {
                                     state.player.play(track, from: singles)
                                 }
-                                .swipeActions(edge: .trailing) {
-                                    Button(role: .destructive) { dm.removeDownload(track) } label: {
-                                        Label("Remove", systemImage: "trash")
-                                    }
-                                }
                             }
                         }
                     }
                     .padding(.bottom, 100)
                 }
+                .trackSwipeContainer()
                 .squeezeMiniPlayer(state)
             }
         }
@@ -193,6 +189,7 @@ struct DownloadedGroupView: View {
                 Color.clear.frame(height: 100)
             }
         }
+        .trackSwipeContainer()
         .squeezeMiniPlayer(state)
         .background { AmbientBackground() }
         .navigationTitle(group.name)

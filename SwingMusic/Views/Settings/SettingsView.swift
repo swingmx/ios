@@ -4,6 +4,7 @@ struct SettingsView: View {
     @Environment(AppState.self) var state
     @AppStorage("albumArtTapAction") private var albumArtTapAction = "album"
     @AppStorage("musixmatchWordByWord") private var musixmatchWordByWord = true
+    @AppStorage(AnimatedCover.settingKey) private var animatedCovers = true
     @AppStorage(Net.allowInsecureTLSKey) private var allowInsecureTLS = false
     @AppStorage(ShakeToReport.key) private var shakeToReport = false
 
@@ -81,20 +82,6 @@ struct SettingsView: View {
                     }
                 }
 
-                NavigationLink {
-                    EqualizerView()
-                } label: {
-                    HStack {
-                        Image(systemName: "slider.vertical.3")
-                            .foregroundStyle(.blue)
-                            .frame(width: 28)
-                        Text("Equalizer")
-                        Spacer()
-                        Text(Equalizer.shared.enabled ? "On" : "Off")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
                 Picker(selection: $albumArtTapAction) {
                     Text("Open Album").tag("album")
                     Text("Show Lyrics").tag("lyrics")
@@ -106,6 +93,21 @@ struct SettingsView: View {
                         Text("Tap Artwork")
                     }
                 }
+
+                Toggle(isOn: $animatedCovers) {
+                    HStack {
+                        Image(systemName: "photo.stack")
+                            .foregroundStyle(.blue)
+                            .frame(width: 28)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Animated Covers")
+                            Text("Moving album covers in the player and on the Lock Screen.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .tint(.green)
 
                 Toggle(isOn: $musixmatchWordByWord) {
                     HStack {
@@ -272,7 +274,7 @@ enum ThanksTo {
                 url: URL(string: "https://github.com/youshen2/MeloX")!),
         Project(name: "Apple Music-like Lyrics (AMLL)", note: "Lyrics animation inspiration",
                 url: URL(string: "https://github.com/Steve-xmh/applemusic-like-lyrics")!),
-        Project(name: "Spicy Lyrics", note: "Lyrics font & style",
+        Project(name: "Spicy Lyrics", note: "Word-by-word lyrics",
                 url: URL(string: "https://github.com/Spikerko/spicy-lyrics")!),
         Project(name: "LDDC", note: "Word-by-word lyrics fetching",
                 url: URL(string: "https://github.com/chenmozhijin/LDDC")!),

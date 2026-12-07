@@ -4,6 +4,23 @@ struct NowPlayingFlowingLightBackground: View {
     private let player = AudioPlayer.shared
     @State private var isPlaying = false
     @State private var songID = 0
+    @State private var clock = FlowClock()
+    // How much faster the colors flow at the peak of a kick.
+    private static let beatFlowGain = 6.0
+
+    // The background's own clock: it runs at normal speed, faster on the beat, and can stand still.
+    private final class FlowClock {
+        private var last: Date?
+        private(set) var time: TimeInterval = 0
+
+        func advance(to date: Date, rate: Double) -> TimeInterval {
+            // A long gap (the app was away, or paused) doesn't jump the colors.
+            let dt = last.map { min(max(date.timeIntervalSince($0), 0), 0.1) } ?? 0
+            last = date
+            time += dt * rate
+            return time
+        }
+    }
     @Environment(\.accessibilityDimFlashingLights)
     private var accessibilityDimFlashingLights
     @Environment(\.accessibilityReduceMotion)
@@ -24,17 +41,23 @@ struct NowPlayingFlowingLightBackground: View {
             from: palette.luminousRGB
         )
 
+        // 30 fps while it pulses with the beat (a kick lasts a few frames), 20 fps for the slow flow.
         TimelineView(
             .animation(
-                minimumInterval: 1.0 / 20.0,
+                minimumInterval: allowsBeatEffects ? 1.0 / 30.0 : 1.0 / 20.0,
                 paused: pausesAnimation
             )
         ) { context in
-            let playbackTime = accessibilityReduceMotion
-                ? 0
-                : player.smoothTime(at: context.date)
+            let now = player.smoothTime(at: context.date)
             let vignettePulse = vignettePulse(
-                at: playbackTime
+                at: now
+            )
+            // As in AMLL's background: the bass doesn't light anything up, it makes the colors flow
+            // faster for a moment. With the lyrics open they stand still and move only on the beat.
+            let calm = accessibilityReduceMotion || isMotionPaused ? 0.0 : 1.0
+            let playbackTime = clock.advance(
+                to: context.date,
+                rate: calm + vignettePulse * Self.beatFlowGain
             )
 
             ZStack {
@@ -50,7 +73,9 @@ struct NowPlayingFlowingLightBackground: View {
                     max(saturation, 0)
                 )
                 .contrast(1.02)
-                .scaleEffect(1.03)
+                // The colors also swell in a little on each kick, the way AMLL's mesh zooms with the bass.
+                // The swell rises over a tenth of a second and ebbs over about one, so it never flickers.
+                .scaleEffect(1.03 + vignettePulse * 0.06)
 
                 flowingLightFields(
                     at: playbackTime,
@@ -59,7 +84,7 @@ struct NowPlayingFlowingLightBackground: View {
                 )
 
                 NowPlayingRhythmicVignette(
-                    pulse: vignettePulse
+                    pulse: 0
                 )
             }
         }
@@ -68,8 +93,7 @@ struct NowPlayingFlowingLightBackground: View {
     }
 
     private var pausesAnimation: Bool {
-        isMotionPaused
-            || accessibilityReduceMotion
+        ((isMotionPaused || accessibilityReduceMotion) && !allowsBeatEffects)
             || isLuminanceReduced
             || scenePhase != .active
             || !isPlaying
@@ -82,6 +106,7 @@ struct NowPlayingFlowingLightBackground: View {
             && !accessibilityDimFlashingLights
             && !isLuminanceReduced
             && scenePhase == .active
+            && !AMLLHeat.hot
     }
 
     private var meshColors: [Color] {
@@ -98,10 +123,13 @@ struct NowPlayingFlowingLightBackground: View {
         )
     }
 
+    // Eased so soft hits stay calm and only real kicks show.
     private func vignettePulse(
         at playbackTime: TimeInterval
     ) -> Double {
-        0
+        guard allowsBeatEffects else { return 0 }
+        let p = player.beatPulse(at: playbackTime)
+        return p * p * (3 - 2 * p)
     }
 
     private func meshPoints(
@@ -288,3 +316,4 @@ struct NowPlayingFlowingLightBackground: View {
         )
     }
 }
+

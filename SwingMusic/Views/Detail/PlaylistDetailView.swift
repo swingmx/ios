@@ -10,6 +10,29 @@ struct PlaylistDetailView: View {
     @State private var isOfflineCopy = false
 
     var body: some View {
+        Group {
+            if sizeClass == .regular, UIDevice.current.userInterfaceIdiom == .phone {
+                wideBody
+                    .detailScrollTitle(name, after: .greatestFiniteMagnitude)
+            } else {
+                narrowBody
+                    .squeezeMiniPlayer(state)
+                    .detailScrollTitle(name, after: 300)
+            }
+        }
+        .detailBackground(bgImage)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                CollectionActionsMenu(tracks: tracks, group: DownloadManager.DownloadGroup(
+                    id: "playlist:\(id)", kind: .playlist, name: name,
+                    image: tracks.first?.image ?? "", trackHashes: tracks.map { $0.trackhash }))
+            }
+        }
+        .environment(\.leavesAfterDownloadRemoval, isOfflineCopy)
+        .task { await load() }
+    }
+
+    private var narrowBody: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 0) {
                 header
@@ -30,18 +53,50 @@ struct PlaylistDetailView: View {
                 Color.clear.frame(height: 100)
             }
         }
-        .squeezeMiniPlayer(state)
-        .detailBackground(bgImage)
-        .detailScrollTitle(name, after: 300)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                CollectionActionsMenu(tracks: tracks, group: DownloadManager.DownloadGroup(
-                    id: "playlist:\(id)", kind: .playlist, name: name,
-                    image: tracks.first?.image ?? "", trackHashes: tracks.map { $0.trackhash }))
+        .trackSwipeContainer()
+    }
+
+    // Wide screens: details on the left, songs with album and quality columns on the right.
+    private var wideBody: some View {
+        WideDetailLayout { width in
+            VStack(alignment: .leading, spacing: 14) {
+                PlaylistImageGrid(playlist: state.allPlaylists.first { $0.id == id }, size: width)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name)
+                        .font(.title2.bold())
+                        .foregroundStyle(.primary)
+                    Text("Playlist")
+                        .font(.caption.weight(.semibold))
+                        .textCase(.uppercase)
+                        .foregroundStyle(.secondary)
+                }
+                DetailPlayButtons(
+                    play: { state.player.playAll(tracks, source: .playlist(id)) },
+                    shuffle: { state.player.playAll(tracks, shuffled: true, source: .playlist(id)) }
+                )
+                .padding(.horizontal, -20)
+                .disabled(tracks.isEmpty)
+                if !tracks.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        WideInfoRow(label: "Length",
+                                    value: "\(tracks.count) \(tracks.count == 1 ? "Song" : "Songs"), \(DetailFooter.duration(tracks.reduce(0) { $0 + $1.duration }))")
+                        if let a = WideDetailInfo.artists(tracks) { WideInfoRow(label: "Artists", value: a) }
+                        if let g = WideDetailInfo.genres(tracks) { WideInfoRow(label: "Genre", value: g) }
+                        if let q = WideDetailInfo.quality(tracks) { WideInfoRow(label: "Quality", value: q) }
+                    }
+                    .padding(.top, 8)
+                }
+            }
+        } songs: {
+            ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
+                TrackRow(track: t, num: i + 1, active: state.isCurrentTrack(t)) {
+                    state.player.play(t, from: tracks, source: .playlist(id))
+                }
+            }
+            if loading && tracks.isEmpty {
+                ProgressView().tint(.secondary).frame(maxWidth: .infinity, minHeight: 200)
             }
         }
-        .environment(\.leavesAfterDownloadRemoval, isOfflineCopy)
-        .task { await load() }
     }
 
     private var header: some View {
@@ -75,8 +130,11 @@ struct PlaylistDetailView: View {
         }
     }
 
+    // The size class, not the device: an unfolded iPhone Duo has iPad-like room.
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
     private var coverSize: CGFloat {
-        UIDevice.current.userInterfaceIdiom == .pad ? 300 : 250
+        sizeClass == .regular ? 300 : 250
     }
 
     private func load() async {

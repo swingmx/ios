@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import LNPopupUI
 
@@ -5,6 +6,9 @@ struct ContentView: View {
     @Environment(AppState.self) var state
     private let player = AudioPlayer.shared
     @State private var barPresented = false
+    @State private var leadingPad: CGFloat = 0
+    // Read here, not in MiniPlayerItem: it changes only on rotation or folding, and picks the bar.
+    @Environment(\.horizontalSizeClass) private var sizeClass
     #if DEBUG
     @State private var debugShowsEqualizer = false
     @State private var debugShowsWidgets = false
@@ -15,7 +19,16 @@ struct ContentView: View {
     // that changes while music plays belongs in MiniPlayerItem instead.
     var body: some View {
         @Bindable var state = state
+        // On the unfolded iPhone Duo the clock and the tab bar take a column on the right only, so content
+        // centred in what is left sat visibly left of the screen's middle. The same room is kept free
+        // on the left, which centres everything on the whole display.
+        // Only the difference is watched, so a change to the insets (the popup opening, for one) doesn't
+        // rebuild every tab unless it moves the content.
         tabView
+            .safeAreaPadding(.leading, leadingPad)
+            .onGeometryChange(for: CGFloat.self) { g in
+                max(0, g.safeAreaInsets.trailing - g.safeAreaInsets.leading)
+            } action: { leadingPad = $0 }
             .popup(isBarPresented: $barPresented, isPopupOpen: $state.showPlayer) {
                 MiniPlayerItem {
                     NowPlayingView()
@@ -27,7 +40,14 @@ struct ContentView: View {
                 }
             }
             .popupCloseButtonStyle(.none)
-            .popupBarCustomizer { $0.tintColor = .label }
+            .popupBarCustomizer { [wide = sizeClass == .regular, state] bar in
+                bar.tintColor = .label
+                // Wide screens get WideMiniBar; the standard bar fits a phone.
+                // Set only when it changes: setting it lays the bar out again.
+                let custom = wide ? WideMiniBarHost.controller(state) : nil
+                if bar.customBarViewController !== custom { bar.customBarViewController = custom }
+            }
+            .popupBarProgressViewStyle(.bottom)
             .popupInteractionStyle(.drag)
             .onReceive(player.$current.map { $0 != nil }.removeDuplicates()) { barPresented = $0 }
             .onChange(of: state.lyricsRevision) { _, _ in
@@ -126,14 +146,28 @@ private struct MiniPlayerItem<Content: View>: View {
     @State private var currentTrack: Track?
     @State private var isPlaying = false
     @State private var barImage: Image?
+    @State private var progress: Float = 0
     @Environment(\.popupBarPlacement) private var popupBarPlacement
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(AppState.self) private var state
+
+    // A wide bar (iPad, unfolded iPhone Duo) has room for the full set of transport buttons.
+    private var wide: Bool { sizeClass == .regular && popupBarPlacement != .inline }
 
     var body: some View {
         content
             .popupTitle(verbatim: currentTrack?.title ?? "", subtitle: currentTrack?.allArtists)
             .popupImage(barImage)
+            .popupProgress(progress)
             .popupBarItems {
                 ToolbarItemGroup(placement: .popupBar) {
+                    if wide {
+                        Button {
+                            player.prev()
+                        } label: {
+                            Image(systemName: "backward.fill")
+                        }
+                    }
                     Button {
                         player.toggle()
                     } label: {
@@ -153,6 +187,14 @@ private struct MiniPlayerItem<Content: View>: View {
                 Task { await loadBarImage(track) }
             }
             .onReceive(player.$playing) { isPlaying = $0 }
+            // Once a second is enough for a thin line, and it is left alone while the player is open,
+            // where an update would rebuild the open player's menus.
+            .onReceive(player.$time.throttle(for: .seconds(1), scheduler: RunLoop.main, latest: true)) { t in
+                guard !state.showPlayer else { return }
+                let total = player.total
+                let p = total > 0 ? Float(min(max(t / total, 0), 1)) : 0
+                if abs(p - progress) > 0.001 { progress = p }
+            }
     }
 
     private func loadBarImage(_ t: Track?) async {

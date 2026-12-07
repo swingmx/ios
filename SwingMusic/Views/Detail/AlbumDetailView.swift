@@ -8,6 +8,7 @@ struct AlbumDetailView: View {
     @State private var detail: AlbumDetail?
     @State private var loading = true
     @State private var bgImage: UIImage?
+    @State private var coverColors: [Color] = []
     @State private var isOfflineCopy = false
 
     private var hash: String { album.albumhash }
@@ -15,6 +16,48 @@ struct AlbumDetailView: View {
     private var tracks: [Track] { detail?.tracks ?? [] }
 
     var body: some View {
+        Group {
+            if sizeClass == .regular, UIDevice.current.userInterfaceIdiom == .phone {
+                wideBody
+                    .detailScrollTitle(info.title, after: .greatestFiniteMagnitude)
+            } else {
+                narrowBody
+                    .squeezeMiniPlayer(state)
+                    .detailScrollTitle(info.title, after: 330)
+            }
+        }
+        .detailBackground(bgImage, color: info.color)
+        .environment(\.heartParticleColors, coverColors)
+        .task(id: bgImage.map { ObjectIdentifier($0) }) {
+            guard let img = bgImage else { return }
+            coverColors = await Task.detached(priority: .utility) { CoverPalette.colors(of: img) }.value
+        }
+        .toolbar {
+            if let d = detail {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    FavoriteButton(isFavorite: state.isAlbumFavorite(d.info)) {
+                        let album = d.info
+                        Task { await state.setAlbumFavorite(album, !state.isAlbumFavorite(album)) }
+                    }
+                    CollectionActionsMenu(
+                        tracks: sortedTracks(d.tracks),
+                        group: DownloadManager.DownloadGroup(
+                            id: "album:\(hash)", kind: .album, name: d.info.title,
+                            image: d.info.image, trackHashes: d.tracks.map { $0.trackhash })
+                    )
+                }
+            }
+        }
+        .environment(\.leavesAfterDownloadRemoval, isOfflineCopy)
+        .task {
+            // The background comes from the artwork already known, without waiting for the details.
+            async let background: Void = loadBgImage(album.image)
+            await load()
+            await background
+        }
+    }
+
+    private var narrowBody: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 0) {
                 header
@@ -42,31 +85,72 @@ struct AlbumDetailView: View {
                 Color.clear.frame(height: 100)
             }
         }
-        .squeezeMiniPlayer(state)
-        .detailBackground(bgImage, color: info.color)
-        .detailScrollTitle(info.title, after: 330)
-        .toolbar {
-            if let d = detail {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    FavoriteButton(isFavorite: state.isAlbumFavorite(d.info)) {
-                        let album = d.info
-                        Task { await state.setAlbumFavorite(album, !state.isAlbumFavorite(album)) }
+        .trackSwipeContainer()
+    }
+
+    // Wide screens: details on the left, songs with more columns on the right.
+    private var wideBody: some View {
+        WideDetailLayout { width in
+            VStack(alignment: .leading, spacing: 14) {
+                AlbumCover(album: info, size: width)
+                    .shadow(color: .black.opacity(0.5), radius: 24, y: 8)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(info.title)
+                        .font(.title2.bold())
+                        .foregroundStyle(.primary)
+                        .explicitBadge(tracks.contains { $0.isExplicit })
+                    Button {
+                        let a = info.albumartists?.first
+                        state.navigationTarget = .artist(Artist(stub: a?.artisthash ?? info.artisthash, name: a?.name ?? info.artist))
+                    } label: {
+                        Text(info.artist)
+                            .font(.title3)
+                            .foregroundStyle(.tint)
                     }
-                    CollectionActionsMenu(
-                        tracks: sortedTracks(d.tracks),
-                        group: DownloadManager.DownloadGroup(
-                            id: "album:\(hash)", kind: .album, name: d.info.title,
-                            image: d.info.image, trackHashes: d.tracks.map { $0.trackhash })
-                    )
+                    .buttonStyle(.plain)
+                    Text(Self.subtitle(info, tracks: tracks))
+                        .font(.caption.weight(.semibold))
+                        .textCase(.uppercase)
+                        .foregroundStyle(.secondary)
+                }
+                DetailPlayButtons(
+                    play: { state.player.playAll(sortedTracks(tracks), source: .album(hash)) },
+                    shuffle: { state.player.playAll(sortedTracks(tracks), shuffled: true, source: .album(hash)) }
+                )
+                .padding(.horizontal, -20)
+                .disabled(tracks.isEmpty)
+                if let d = detail {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let date = d.info.date {
+                            WideInfoRow(label: "Released",
+                                        value: Date(timeIntervalSince1970: TimeInterval(date)).formatted(date: .long, time: .omitted))
+                        }
+                        WideInfoRow(label: "Length",
+                                    value: "\(d.tracks.count) \(d.tracks.count == 1 ? "Song" : "Songs"), \(DetailFooter.duration(d.info.duration ?? d.tracks.reduce(0) { $0 + $1.duration }))")
+                        if let g = WideDetailInfo.genres(d.tracks) { WideInfoRow(label: "Genre", value: g) }
+                        if let q = WideDetailInfo.quality(d.tracks) { WideInfoRow(label: "Quality", value: q) }
+                        if let c = d.info.copyright, !c.trimmingCharacters(in: .whitespaces).isEmpty {
+                            WideInfoRow(label: "Copyright", value: c)
+                        }
+                    }
+                    .padding(.top, 8)
                 }
             }
-        }
-        .environment(\.leavesAfterDownloadRemoval, isOfflineCopy)
-        .task {
-            // The background comes from the artwork already known, without waiting for the details.
-            async let background: Void = loadBgImage(album.image)
-            await load()
-            await background
+        } songs: {
+            if let d = detail {
+                trackList(d)
+                if !isOfflineCopy, let stats = d.stats, !stats.isEmpty {
+                    StatsRow(stats: stats, color: d.info.color)
+                        .padding(.top, 28)
+                }
+            } else if loading {
+                ProgressView().tint(.secondary).frame(maxWidth: .infinity, minHeight: 200)
+            } else {
+                Text("Couldn't load this album")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 200)
+            }
         }
     }
 
@@ -116,8 +200,11 @@ struct AlbumDetailView: View {
         .padding(.horizontal, 20)
     }
 
+    // The size class, not the device: an unfolded iPhone Duo has iPad-like room.
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
     private var coverSize: CGFloat {
-        UIDevice.current.userInterfaceIdiom == .pad ? 320 : 270
+        sizeClass == .regular ? 320 : 270
     }
 
     // "GENRE · YEAR". The genre comes from the tracks, so before they load it is just the year.

@@ -9,6 +9,12 @@ struct ArtistDetailView: View {
     @State private var loading = true
     @State private var similar: [Artist] = []
     @State private var bgImage: UIImage?
+    @State private var pageWidth: CGFloat = 390
+    @State private var art = ArtistArt.Images()
+    // The header has its own heart; the toolbar's shows once the header has scrolled away.
+    @State private var headerScrolledAway = false
+    @State private var bannerColors: [Color] = []
+    @ObservedObject private var audio = AudioPlayer.shared
     @State private var fullTracks: Task<[Track]?, Never>?
     // True when the screen shows the copy saved at download time instead of live server data.
     @State private var isOfflineCopy = false
@@ -16,10 +22,69 @@ struct ArtistDetailView: View {
     private var hash: String { artist.artisthash }
     private var info: Artist { detail?.artist ?? artist }
 
+    // The size class, not the device: an unfolded iPhone Duo has iPad-like room.
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var usesWideLayout: Bool { sizeClass == .regular && UIDevice.current.userInterfaceIdiom == .phone }
+
     var body: some View {
+        Group {
+            if usesWideLayout {
+                wideBody
+                    .detailScrollTitle(info.name, after: .greatestFiniteMagnitude)
+            } else {
+                narrowBody
+                    .squeezeMiniPlayer(state)
+                    .detailScrollTitle(info.name, after: bannerHeight + Self.avatarSize / 2 + 30)
+            }
+        }
+        .environment(\.heartParticleColors, bannerColors)
+        .task(id: (art.fanart ?? bgImage).map { ObjectIdentifier($0) }) {
+            guard let img = art.fanart ?? bgImage else { return }
+            bannerColors = await Task.detached(priority: .utility) { Self.vividColors(of: img) }.value
+        }
+        // With a banner photo the page takes its colors from it, so the banner fades into its own color.
+        .detailBackground(art.fanart ?? bgImage, color: art.fanart == nil ? info.color : nil)
+        .toolbar {
+            if let d = detail {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if usesWideLayout || headerScrolledAway {
+                        FavoriteButton(isFavorite: state.isArtistFavorite(d.artist)) {
+                            let artist = d.artist
+                            Task { await state.setArtistFavorite(artist, !state.isArtistFavorite(artist)) }
+                        }
+                    }
+                    CollectionActionsMenu(
+                        tracks: d.tracks,
+                        group: DownloadManager.DownloadGroup(
+                            id: DownloadManager.artistGroupID(hash), kind: .artist,
+                            name: d.artist.name, image: d.artist.image, trackHashes: []),
+                        queueTracks: { await allTracks(d) },
+                        download: { await DownloadManager.shared.downloadArtist(hash) }
+                    )
+                }
+            }
+        }
+        .environment(\.leavesAfterDownloadRemoval, isOfflineCopy)
+        // Its own task, so the logo and banner don't wait for the artist's details.
+        .task(id: artist.name) {
+            if let known = ArtistArt.cached(for: artist.name) { art = known }
+            let found = await ArtistArt.images(for: artist.name)
+            guard found != art else { return }
+            withAnimation(.easeOut(duration: 0.35)) { art = found }
+        }
+        .task {
+            // The background comes from the portrait already known, without waiting for the details.
+            async let background: Void = loadBackgroundImage(path: artist.image)
+            await load()
+            await background
+        }
+    }
+
+    private var narrowBody: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 24) {
-                heroSection
+                banner
                 if let d = detail {
                     topSongsList(d)
 
@@ -39,6 +104,8 @@ struct ArtistDetailView: View {
                     }
 
                     ArtistAboutSection(artistName: d.artist.name, hint: d.tracks.first?.title)
+
+                    artCredits
                 } else if loading {
                     ProgressView().tint(.secondary).frame(maxWidth: .infinity, minHeight: 200)
                 } else {
@@ -50,62 +117,35 @@ struct ArtistDetailView: View {
                 Color.clear.frame(height: 110)
             }
         }
-        .squeezeMiniPlayer(state)
-        .detailBackground(bgImage, color: info.color)
-        .detailScrollTitle(info.name, after: 380)
-        .toolbar {
-            if let d = detail {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    FavoriteButton(isFavorite: state.isArtistFavorite(d.artist)) {
-                        let artist = d.artist
-                        Task { await state.setArtistFavorite(artist, !state.isArtistFavorite(artist)) }
-                    }
-                    CollectionActionsMenu(
-                        tracks: d.tracks,
-                        group: DownloadManager.DownloadGroup(
-                            id: DownloadManager.artistGroupID(hash), kind: .artist,
-                            name: d.artist.name, image: d.artist.image, trackHashes: []),
-                        queueTracks: { await allTracks(d) },
-                        download: { await DownloadManager.shared.downloadArtist(hash) }
-                    )
-                }
-            }
+        .trackSwipeContainer()
+        .onScrollGeometryChange(for: Bool.self) { geo in
+            geo.contentOffset.y + geo.contentInsets.top > bannerHeight + Self.avatarSize / 2 + 150
+        } action: { _, away in
+            withAnimation(.smooth(duration: 0.25)) { headerScrolledAway = away }
         }
-        .environment(\.leavesAfterDownloadRemoval, isOfflineCopy)
-        .task {
-            // The background comes from the portrait already known, without waiting for the details.
-            async let background: Void = loadBackgroundImage(path: artist.image)
-            await load()
-            await background
-        }
+        // The banner runs up under the status and navigation bars, as on Apple Music, without the bar's
+        // edge blur cutting a line across it.
+        .ignoresSafeArea(edges: .top)
+        .scrollEdgeEffectHidden(true, for: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
     }
 
-    private var heroSection: some View {
+    // Wide screens: the portrait and what describes the artist on the left, the music on the right.
+    private var wideBody: some View {
+        WideDetailLayout { width in
             VStack(spacing: 16) {
-                GeometryReader { geo in
-                    let minY = geo.frame(in: .scrollView).minY
-                    ArtistAvatar(artist: info, size: 170)
-                        .shadow(color: (info.color.flatMap { Color(rgbString: $0) } ?? .black).opacity(0.55),
-                                radius: 34, y: 12)
-                        .scaleEffect(minY > 0 ? 1 + minY / 600 : 1 + minY / 2400, anchor: .bottom)
-                        .offset(y: minY > 0 ? -minY * 0.3 : -minY * 0.2)
-                        .opacity(minY < 0 ? max(0.25, 1 + minY / 500) : 1)
-                        .frame(maxWidth: .infinity)
-                }
-                .frame(height: 170)
-                .padding(.top, 20)
-
+                ArtistAvatar(artist: info, size: min(width * 0.7, 240))
+                    .shadow(color: (info.color.flatMap { Color(rgbString: $0) } ?? .black).opacity(0.55),
+                            radius: 34, y: 12)
                 Text(info.name)
                     .font(.largeTitle.bold())
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
-
-                // A space keeps the line's height until the counts arrive, so the header doesn't jump.
                 Text(statsLine(info).isEmpty ? " " : statsLine(info))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-
+                    .multilineTextAlignment(.center)
                 DetailPlayButtons(
                     play: {
                         guard let d = detail else { return }
@@ -116,12 +156,207 @@ struct ArtistDetailView: View {
                         Task { state.player.playAll(await allTracks(d), shuffled: true, source: .artist(hash)) }
                     }
                 )
-                // Shown from the start so the header doesn't jump; usable once the artist is loaded.
+                .padding(.horizontal, -20)
                 .disabled(detail == nil)
+                if let d = detail {
+                    genresStrip(d)
+                        .padding(.horizontal, -18)
+                        .padding(.top, 8)
+                    ArtistAboutSection(artistName: d.artist.name, hint: d.tracks.first?.title)
+                        .padding(.horizontal, -18)
+                }
             }
+        } songs: {
+            VStack(spacing: 24) {
+                if let d = detail {
+                    topSongsList(d, count: 10)
+                    ForEach(d.albumSections, id: \.self) { section in
+                        albumsSection(section)
+                    }
+                    if !similar.isEmpty {
+                        similarArtistsSection
+                    }
+                    if !isOfflineCopy, let stats = d.stats, !stats.isEmpty {
+                        StatsRow(stats: stats, color: d.artist.color)
+                    }
+                } else if loading {
+                    ProgressView().tint(.secondary).frame(maxWidth: .infinity, minHeight: 200)
+                } else {
+                    Text("Couldn't load this artist")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 200)
+                }
+            }
+        }
     }
 
-    private func topSongsList(_ d: ArtistDetail) -> some View {
+    // The band of the artist's picture behind the header, up under the status and navigation bars.
+    private var bannerHeight: CGFloat {
+        pageWidth < 600 ? 250 : 320
+    }
+
+    private static let avatarSize: CGFloat = 160
+
+    // Apple-style header: the artist's picture as a wide banner at the back, fading into the page, and
+    // the round portrait in front of it, half over its lower edge. Pulling down stretches the banner;
+    // scrolling up moves it slower than the page.
+    private var banner: some View {
+        let h = bannerHeight
+        let avatar = Self.avatarSize
+        return VStack(spacing: 16) {
+            GeometryReader { geo in
+                let minY = geo.frame(in: .scrollView).minY
+                let pull = max(0, minY)
+                bannerImage(width: geo.size.width, height: h + pull)
+                    .offset(y: -pull + max(0, -minY) * 0.4)
+                    .accessibilityHidden(true)
+            }
+            .frame(height: h)
+            // The artist's own logo across the banner, above the portrait, in the artist's color.
+            // Without one, the name in the system font.
+            .overlay {
+                ArtistWordmark(name: info.name, logo: art.logo)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 64)
+                    .padding(.bottom, avatar / 2 + 14)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .overlay(alignment: .bottom) {
+                ArtistAvatar(artist: info, size: avatar)
+                    .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+                    .offset(y: avatar / 2)
+            }
+            .padding(.bottom, avatar / 2)
+
+            Text(info.name)
+                .font(.largeTitle.bold())
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .padding(.horizontal, 20)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, -6)
+
+            // Play turns into Pause while this artist is playing, and then pauses instead of restarting.
+            DetailRoundPlayButtons(
+                isPlaying: audio.playing && audio.source == .artist(hash),
+                play: {
+                    if audio.source == .artist(hash), audio.current != nil {
+                        audio.toggle()
+                        return
+                    }
+                    guard let d = detail else { return }
+                    Task { state.player.playAll(await allTracks(d), source: .artist(hash)) }
+                },
+                shuffle: {
+                    guard let d = detail else { return }
+                    Task { state.player.playAll(await allTracks(d), shuffled: true, source: .artist(hash)) }
+                },
+                isFavorite: detail.map { state.isArtistFavorite($0.artist) } ?? false,
+                toggleFavorite: {
+                    guard let a = detail?.artist else { return }
+                    Task { await state.setArtistFavorite(a, !state.isArtistFavorite(a)) }
+                }
+            )
+            .padding(.top, -2)
+            // Shown from the start so the header doesn't jump; usable once the artist is loaded.
+            .disabled(detail == nil)
+        }
+    }
+
+    // The most colorful distinct hues of a picture, brightened to show as small hearts on the page.
+    nonisolated static func vividColors(of image: UIImage) -> [Color] {
+        guard let cg = image.cgImage else { return [] }
+        let side = 24
+        var px = [UInt8](repeating: 0, count: side * side * 4)
+        let ok = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                      bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard ok else { return [] }
+        var picks: [(h: CGFloat, s: CGFloat, b: CGFloat)] = []
+        var candidates: [(h: CGFloat, s: CGFloat, b: CGFloat)] = []
+        for i in stride(from: 0, to: px.count, by: 4) {
+            var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            UIColor(red: CGFloat(px[i]) / 255, green: CGFloat(px[i + 1]) / 255, blue: CGFloat(px[i + 2]) / 255, alpha: 1)
+                .getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+            if s > 0.25, b > 0.25 { candidates.append((h, s, b)) }
+        }
+        for c in candidates.sorted(by: { $0.s * $0.b > $1.s * $1.b }) {
+            let far = picks.allSatisfy { p in let d = abs(p.h - c.h); return min(d, 1 - d) > 0.06 }
+            if far { picks.append(c) }
+            if picks.count == 6 { break }
+        }
+        return picks.map { Color(hue: Double($0.h), saturation: Double(min(1, $0.s * 1.1)), brightness: Double(max($0.b, 0.85))) }
+    }
+
+    // Where the logo and banner photo come from, at the very bottom of the page.
+    @ViewBuilder
+    private var artCredits: some View {
+        let lines = [art.logoCredit, art.fanartCredit].compactMap { $0 }
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(lines, id: \.self) { Text($0) }
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+        }
+    }
+
+    @ViewBuilder
+    private func bannerImage(width: CGFloat, height: CGFloat) -> some View {
+        let tint = info.color.flatMap { Color(rgbString: $0) } ?? Color.gray.opacity(0.4)
+        ZStack {
+            tint
+            if let fanart = art.fanart {
+                // A wide photo made for this: sharp, the top kept.
+                Color.clear.overlay(alignment: .top) {
+                    Image(uiImage: fanart)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: width, height: max(height, width * fanart.size.height / max(fanart.size.width, 1)))
+                }
+                .transition(.opacity)
+            } else if let bgImage {
+                // Portraits keep the face: the top of the picture stays, the bottom is cut.
+                Color.clear.overlay(alignment: .top) {
+                    // Blurred: the portrait is small, and blown up to the full width it turned to grain.
+                    Image(uiImage: bgImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: width, height: max(height, width * bgImage.size.height / max(bgImage.size.width, 1)))
+                        .blur(radius: 28, opaque: true)
+                        .saturation(1.15)
+                }
+                Color.black.opacity(0.18)
+                .transition(.opacity)
+            }
+        }
+        .frame(width: width, height: height)
+        .clipped()
+        // The bottom melts into the page color instead of ending in an edge.
+        // An eased fade over the lower half, so the picture's colors run into the page color
+        // without a visible edge.
+        .mask(LinearGradient(stops: [.init(color: .black, location: 0),
+                                     .init(color: .black, location: 0.38),
+                                     .init(color: .black.opacity(0.82), location: 0.55),
+                                     .init(color: .black.opacity(0.5), location: 0.7),
+                                     .init(color: .black.opacity(0.2), location: 0.85),
+                                     .init(color: .clear, location: 1)],
+                             startPoint: .top, endPoint: .bottom))
+        .animation(.easeOut(duration: 0.35), value: bgImage != nil)
+    }
+
+    // Wide screens have room for twice as many.
+    private func topSongsList(_ d: ArtistDetail, count: Int = 5) -> some View {
         let total = d.artist.trackcount ?? d.tracks.count
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
@@ -129,7 +364,7 @@ struct ArtistDetailView: View {
                     .font(.title2.bold())
                     .foregroundStyle(.primary)
                 Spacer()
-                if total > 5 {
+                if total > count {
                     NavigationLink {
                         ArtistTracksView(hash: hash, artistName: d.artist.name, loadTracks: fetchAllTracks)
                     } label: {
@@ -141,7 +376,7 @@ struct ArtistDetailView: View {
             .padding(.horizontal, 18)
 
             VStack(spacing: 0) {
-                ForEach(Array(d.tracks.prefix(5).enumerated()), id: \.element.id) { i, t in
+                ForEach(Array(d.tracks.prefix(count).enumerated()), id: \.element.id) { i, t in
                     TrackRow(track: t, num: i + 1, active: state.isCurrentTrack(t)) {
                         Task { state.player.play(t, from: await allTracks(d), source: .artist(hash)) }
                     }
@@ -359,6 +594,7 @@ struct ArtistTracksView: View {
                 .padding(.bottom, 100)
             }
         }
+        .trackSwipeContainer()
         .squeezeMiniPlayer(state)
         .background { AmbientBackground() }
         .navigationTitle(artistName)
@@ -387,9 +623,203 @@ struct ArtistAlbumsGridView: View {
             }
             .padding(.horizontal, 16).padding(.bottom, 100)
         }
+        .trackSwipeContainer()
         .squeezeMiniPlayer(state)
         .background { AmbientBackground() }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// The artist's logo (or name) across the banner, in the artist's color. Its own view, because that
+// color is set by the page background inside the artist screen, where the screen can't read it.
+private struct ArtistWordmark: View {
+    let name: String
+    let logo: UIImage?
+    @Environment(\.detailTint) private var tint
+
+    var body: some View {
+        Group {
+            if let logo {
+                // Logos are one color on a clear ground, so they take the artist's color as a template.
+                Image(uiImage: logo)
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 520)
+                    .transition(.opacity)
+            } else {
+                Text(name)
+                    .font(.system(size: 64, weight: .heavy))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.3)
+            }
+        }
+        .foregroundStyle((tint ?? .white).opacity(0.9))
+        .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
+        .animation(.easeInOut(duration: 0.5), value: tint)
+    }
+}
+
+// Banner photos and logos from TheAudioDB, a free community database of artist artwork, for the
+// artists it knows. Looked up by name, and only taken when the name matches.
+enum ArtistArt {
+    struct Images: Equatable {
+        var logo: UIImage?
+        var fanart: UIImage?
+        // Who made them and under what license, shown at the bottom of the artist page.
+        var logoCredit: String?
+        var fanartCredit: String?
+    }
+
+    // TheAudioDB's public key for apps like this one.
+    private static let base = "https://www.theaudiodb.com/api/v1/json/123/search.php"
+    // Logos drawn from album covers and kept in the app (traced to SVG).
+    private static let bundledLogos = [
+        "jonatanleandoer96": ("JonatanLeandoerLogo", "Logo: lettering from the cover of “Nectar”"),
+        "jonatanleandoer": ("JonatanLeandoerLogo", "Logo: lettering from the cover of “Nectar”"),
+        "rin": ("RinLogo", "Logo: emblem from the cover of “Bietigheimication”"),
+    ]
+    private static let userAgent = "SwingMusicClient/1.1 (+https://github.com/swingmx/ios)"
+    @MainActor private static var found: [String: Images] = [:]
+
+    // What is already known, from memory or the image cache on disk, without asking anyone.
+    @MainActor
+    static func cached(for name: String) -> Images? {
+        let key = simplified(name)
+        if let hit = found[key] { return hit }
+        guard let saved = UserDefaults.standard.stringArray(forKey: "artistArt2." + key), saved.count == 4 else { return nil }
+        func disk(_ s: String) -> UIImage? { URL(string: s).flatMap { ImageDiskCache.image(for: $0) } }
+        var out = Images(logo: disk(saved[0]).map(trimmed), fanart: disk(saved[1]),
+                         logoCredit: saved[2].isEmpty ? nil : saved[2], fanartCredit: saved[3].isEmpty ? nil : saved[3])
+        if let (asset, credit) = bundledLogos[key], let img = UIImage(named: asset) { out.logo = img; out.logoCredit = credit }
+        if (out.logo != nil) == !saved[0].isEmpty || bundledLogos[key] != nil,
+           (out.fanart != nil) == !saved[1].isEmpty { found[key] = out }
+        return out
+    }
+
+    // Logo: kept in the app, else TheAudioDB, else the logo on the artist's Wikidata entry (Wikimedia
+    // Commons). Banner photo: TheAudioDB.
+    @MainActor
+    static func images(for name: String) async -> Images {
+        let key = simplified(name)
+        if let hit = found[key] { return hit }
+        guard !key.isEmpty else { return Images() }
+        var logoURL: String?, fanartURL: String?, logoCredit: String?
+        if var c = URLComponents(string: base) {
+            c.queryItems = [URLQueryItem(name: "s", value: name)]
+            if let url = c.url,
+               let (data, _) = try? await URLSession.shared.data(from: url),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let a = (obj["artists"] as? [[String: Any]])?.first(where: { simplified($0["strArtist"] as? String ?? "") == key }) {
+                logoURL = a["strArtistLogo"] as? String
+                if logoURL != nil { logoCredit = "Logo: TheAudioDB" }
+                fanartURL = a["strArtistFanart"] as? String ?? a["strArtistWideThumb"] as? String
+            }
+        }
+        if logoURL == nil, bundledLogos[key] == nil, let w = await wikimediaLogo(name: name, key: key) {
+            logoURL = w.url
+            logoCredit = w.credit
+        }
+        async let logo = image(logoURL)
+        async let fanart = image(fanartURL)
+        let fetchedLogo = await logo.map(trimmed)
+        var out = Images(logo: fetchedLogo, fanart: await fanart,
+                         logoCredit: fetchedLogo == nil ? nil : logoCredit)
+        out.fanartCredit = out.fanart == nil ? nil : "Banner photo: TheAudioDB"
+        UserDefaults.standard.set([out.logo == nil ? "" : logoURL ?? "", out.fanart == nil ? "" : fanartURL ?? "",
+                                   out.logoCredit ?? "", out.fanartCredit ?? ""],
+                                  forKey: "artistArt2." + key)
+        if let (asset, credit) = bundledLogos[key], let img = UIImage(named: asset) { out.logo = img; out.logoCredit = credit }
+        found[key] = out
+        return out
+    }
+
+    // The artist's Wikidata entry (a person or a group with this exact name) and its "logo image",
+    // with the author and license from Wikimedia Commons.
+    private static func wikimediaLogo(name: String, key: String) async -> (url: String, credit: String)? {
+        func json(_ s: String) async -> [String: Any]? {
+            guard let url = URL(string: s) else { return nil }
+            var req = URLRequest(url: url)
+            req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            req.timeoutInterval = 10
+            guard let (data, _) = try? await URLSession.shared.data(for: req) else { return nil }
+            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        }
+        let q = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
+        guard let search = await json("https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&language=en&type=item&limit=5&search=\(q)"),
+              let hits = search["search"] as? [[String: Any]] else { return nil }
+        let artistKinds: Set<String> = ["Q5", "Q215380", "Q5741069", "Q2088357", "Q9212979", "Q281643"]
+        for hit in hits.prefix(3) {
+            guard let id = hit["id"] as? String, simplified(hit["label"] as? String ?? "") == key,
+                  let data = await json("https://www.wikidata.org/wiki/Special:EntityData/\(id).json"),
+                  let entity = (data["entities"] as? [String: Any])?[id] as? [String: Any],
+                  let claims = entity["claims"] as? [String: Any] else { continue }
+            func values(_ p: String) -> [Any] {
+                (claims[p] as? [[String: Any]] ?? []).compactMap { (($0["mainsnak"] as? [String: Any])?["datavalue"] as? [String: Any])?["value"] }
+            }
+            let kinds = values("P31").compactMap { ($0 as? [String: Any])?["id"] as? String }
+            guard kinds.contains(where: artistKinds.contains), let file = values("P154").first as? String else { continue }
+            let title = ("File:" + file).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? file
+            guard let info = await json("https://commons.wikimedia.org/w/api.php?action=query&format=json&prop=imageinfo&iiprop=url%7Cextmetadata&iiurlwidth=1200&titles=\(title)"),
+                  let pages = (info["query"] as? [String: Any])?["pages"] as? [String: Any],
+                  let page = pages.values.first as? [String: Any],
+                  let ii = (page["imageinfo"] as? [[String: Any]])?.first,
+                  let url = ii["thumburl"] as? String ?? ii["url"] as? String else { continue }
+            let meta = ii["extmetadata"] as? [String: Any] ?? [:]
+            func field(_ k: String) -> String? {
+                guard let v = (meta[k] as? [String: Any])?["value"] as? String else { return nil }
+                let plain = v.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return plain.isEmpty ? nil : plain
+            }
+            var credit = "Logo: " + (field("Artist").map { "\($0), " } ?? "") + "Wikimedia Commons"
+            if let license = field("LicenseShortName") { credit += " (\(license))" }
+            return (url, credit)
+        }
+        return nil
+    }
+
+    private static func image(_ s: String?) async -> UIImage? {
+        guard let s, let url = URL(string: s), url.scheme == "https" else { return nil }
+        if let cached = ImageDiskCache.image(for: url) { return cached }
+        var req = URLRequest(url: url)
+        // Wikimedia asks automated clients to name themselves.
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200, let img = UIImage(data: data) else { return nil }
+        ImageDiskCache.storeBrowse(data, for: url)
+        return img
+    }
+
+    // Cuts a logo's empty transparent border, so a logo drawn small on a big canvas fills its space.
+    private static func trimmed(_ image: UIImage) -> UIImage {
+        guard let cg = image.cgImage else { return image }
+        let w = cg.width, h = cg.height
+        var alpha = [UInt8](repeating: 0, count: w * h)
+        var minX = w, minY = h, maxX = -1, maxY = -1
+        let drawn = alpha.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)
+            else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return image }
+        // The bitmap's first row is the image's top row.
+        for y in 0..<h {
+            for x in 0..<w where alpha[y * w + x] > 16 {
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard maxX >= minX, maxY >= minY,
+              let cut = cg.cropping(to: CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1))
+        else { return image }
+        return UIImage(cgImage: cut, scale: image.scale, orientation: image.imageOrientation)
+    }
+
+    private static func simplified(_ s: String) -> String {
+        s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .filter { $0.isLetter || $0.isNumber }
     }
 }
