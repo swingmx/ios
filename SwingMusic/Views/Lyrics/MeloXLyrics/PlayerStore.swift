@@ -9,14 +9,13 @@ final class PlayerStore {
 
     var currentSong: Song?
     var isPlaying: Bool = false
+    var handingOff: Bool = false
     var progress: TimeInterval = 0
     var seekRevision: Int = 0
     var shuffleOn: Bool = false
     var loopMode: AudioPlayer.LoopMode = .off
-    var autoplayOn: Bool = false
     var queueTracks: [Track] = []
     var queueIndex: Int = 0
-    var autoMixOn: Bool = false
 
     @ObservationIgnored private var cancellables: Set<AnyCancellable> = []
     @ObservationIgnored private let player = AudioPlayer.shared
@@ -53,19 +52,15 @@ final class PlayerStore {
             .sink { [weak self] in self?.queueIndex = $0 }
             .store(in: &cancellables)
 
-        player.$autoplay
-            .receive(on: RunLoop.main)
-            .sink { [weak self] in self?.autoplayOn = $0 }
-            .store(in: &cancellables)
-
-        player.$crossfadeDuration
-            .receive(on: RunLoop.main)
-            .sink { [weak self] in self?.autoMixOn = $0 > 0 }
-            .store(in: &cancellables)
-
         player.$playing
             .receive(on: RunLoop.main)
             .sink { [weak self] in self?.isPlaying = $0 }
+            .store(in: &cancellables)
+
+        player.$handingOff
+            .combineLatest(player.$switchingTarget) { $0 || $1 }
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.handingOff = $0 }
             .store(in: &cancellables)
 
         player.$time

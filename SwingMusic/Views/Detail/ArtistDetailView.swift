@@ -31,11 +31,11 @@ struct ArtistDetailView: View {
         Group {
             if usesWideLayout {
                 wideBody
-                    .detailScrollTitle(info.name, after: .greatestFiniteMagnitude)
+                    .detailScrollTitle(info.pageName, after: .greatestFiniteMagnitude)
             } else {
                 narrowBody
                     .squeezeMiniPlayer(state)
-                    .detailScrollTitle(info.name, after: bannerHeight + Self.avatarSize / 2 + 30)
+                    .detailScrollTitle(info.pageName, after: bannerHeight + Self.avatarSize / 2 + 30)
             }
         }
         .environment(\.heartParticleColors, bannerColors)
@@ -44,7 +44,7 @@ struct ArtistDetailView: View {
             bannerColors = await Task.detached(priority: .utility) { Self.vividColors(of: img) }.value
         }
         // With a banner photo the page takes its colors from it, so the banner fades into its own color.
-        .detailBackground(art.fanart ?? bgImage, color: art.fanart == nil ? info.color : nil)
+        .detailBackground(art.fanart ?? bgImage)
         .toolbar {
             if let d = detail {
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -99,8 +99,8 @@ struct ArtistDetailView: View {
                     }
 
                     // Saved stats are frozen at download time, so they are only shown live.
-                    if !isOfflineCopy, let stats = d.stats, !stats.isEmpty {
-                        StatsRow(stats: stats, color: d.artist.color)
+                    if !isOfflineCopy, let listening = d.listening {
+                        StatsRow(listening: listening, color: d.artist.color)
                     }
 
                     ArtistAboutSection(artistName: d.artist.name, hint: d.tracks.first?.title)
@@ -137,7 +137,7 @@ struct ArtistDetailView: View {
                 ArtistAvatar(artist: info, size: min(width * 0.7, 240))
                     .shadow(color: (info.color.flatMap { Color(rgbString: $0) } ?? .black).opacity(0.55),
                             radius: 34, y: 12)
-                Text(info.name)
+                Text(info.pageName)
                     .font(.largeTitle.bold())
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
@@ -230,7 +230,7 @@ struct ArtistDetailView: View {
             }
             .padding(.bottom, avatar / 2)
 
-            Text(info.name)
+            Text(info.pageName)
                 .font(.largeTitle.bold())
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.center)
@@ -373,11 +373,11 @@ struct ArtistDetailView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, DetailLayout.inset)
 
             VStack(spacing: 0) {
                 ForEach(Array(d.tracks.prefix(count).enumerated()), id: \.element.id) { i, t in
-                    TrackRow(track: t, num: i + 1, active: state.isCurrentTrack(t)) {
+                    TrackRow(track: t, active: state.isCurrentTrack(t)) {
                         Task { state.player.play(t, from: await allTracks(d), source: .artist(hash)) }
                     }
                 }
@@ -398,7 +398,7 @@ struct ArtistDetailView: View {
             }
             Spacer()
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, DetailLayout.inset)
         .contentShape(.rect)
     }
 
@@ -416,7 +416,7 @@ struct ArtistDetailView: View {
                                 .background(DetailCardFill.color, in: .capsule)
                         }
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, DetailLayout.inset)
                 }
             }
         }
@@ -444,15 +444,15 @@ struct ArtistDetailView: View {
                     }
 
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 14) {
+                        HStack(alignment: .top, spacing: 14) {
                             ForEach(section.albums) { a in
                                 NavigationLink(value: a) {
-                                    AlbumCard(album: a, size: 140)
+                                    AlbumCard(album: a, size: 140, onArtistPage: hash)
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, DetailLayout.inset)
                     }
                 }
             }
@@ -492,7 +492,7 @@ struct ArtistDetailView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, DetailLayout.inset)
             }
         }
     }
@@ -585,7 +585,7 @@ struct ArtistTracksView: View {
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
-                        TrackRow(track: t, num: i + 1, active: state.isCurrentTrack(t)) {
+                        TrackRow(track: t, active: state.isCurrentTrack(t)) {
                             state.player.play(t, from: tracks, source: .artist(hash))
                         }
                     }
@@ -610,14 +610,15 @@ struct ArtistTracksView: View {
 struct ArtistAlbumsGridView: View {
     let title: String
     let albums: [Album]
+    var artisthash: String? = nil
     @Environment(AppState.self) var state
-    private let cols = [GridItem(.adaptive(minimum: 150), spacing: 14)]
+    private let cols = [GridItem(.adaptive(minimum: 150), spacing: 14, alignment: .top)]
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             LazyVGrid(columns: cols, spacing: 18) {
                 ForEach(albums) { a in
-                    NavigationLink(value: a) { AlbumCard(album: a, size: 150) }
+                    NavigationLink(value: a) { AlbumCard(album: a, size: 150, onArtistPage: artisthash) }
                         .buttonStyle(.plain)
                 }
             }

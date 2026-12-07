@@ -175,10 +175,14 @@ struct Album: Codable, Identifiable, Hashable {
     let copyright: String?
     // Sent with an album's own page; absent on cards.
     var isFavorite: Bool? = nil
+    // The editions the full title names ("deluxe", "remaster", …). The server takes them out of the
+    // title, so this is the only thing telling two editions of an album apart. Absent on older servers.
+    var versions: [String]? = nil
 
     enum CodingKeys: String, CodingKey {
         case albumhash, title, image, date, duration, trackcount, albumartists, color, blurhash, copyright
         case isFavorite = "is_favorite"
+        case versions
     }
 
     var artist: String { albumartists?.first?.name ?? "Unknown Artist" }
@@ -200,11 +204,17 @@ struct Artist: Codable, Identifiable, Hashable {
     let color: String?
     // Sent with an artist's own page; absent on cards.
     var isFavorite: Bool? = nil
+    // The stylized name shown on the artist's own page; absent on cards.
+    var displayName: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case artisthash, name, image, trackcount, albumcount, duration, genres, color
         case isFavorite = "is_favorite"
+        case displayName = "display_name"
     }
+
+    // The name to show on the artist's own page.
+    var pageName: String { displayName ?? name }
 
     var id: String { artisthash }
     static func == (lhs: Artist, rhs: Artist) -> Bool { lhs.artisthash == rhs.artisthash }
@@ -306,30 +316,119 @@ struct Playlist: Codable, Identifiable, Hashable {
 struct AlbumDetail: Codable {
     let info: Album
     let tracks: [Track]
-    // Same shape as the artist's, minus the top album and plus how complete the album is.
-    var stats: [ArtistStat]? = nil
+    var listening: Listening? = nil
+    // The same album's other editions by the same artist, as cards.
+    var otherVersions: [Album]? = nil
+    // Each album artist's other albums, keyed by artist hash.
+    var moreFrom: [String: [Album]]? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case info, tracks, listening
+        case otherVersions = "other_versions"
+        case moreFrom = "more_from"
+    }
+
+    // The "More from" rows in album artist order, as the web client lists them, leaving out empty ones.
+    var moreFromSections: [(artist: TrackArtist, albums: [Album])] {
+        guard let moreFrom else { return [] }
+        return (info.albumartists ?? []).compactMap { a in
+            guard let albums = moreFrom[a.artisthash], !albums.isEmpty else { return nil }
+            return (a, albums)
+        }
+    }
 }
 
-struct ArtistStat: Codable, Hashable {
-    let cssclass: String
-    let value: String
-    let text: String
-    let image: String?
+extension AlbumDetail {
+    // In an extension so the memberwise initializer stays. A malformed edition is dropped rather than
+    // failing the whole album.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        info = try c.decode(Album.self, forKey: .info)
+        tracks = try c.decode([Track].self, forKey: .tracks)
+        listening = try? c.decodeIfPresent(Listening.self, forKey: .listening)
+        otherVersions = (try? c.decodeIfPresent([LossyAlbum].self, forKey: .otherVersions))?.compactMap(\.album)
+        moreFrom = (try? c.decodeIfPresent([String: [LossyAlbum]].self, forKey: .moreFrom))?
+            .mapValues { $0.compactMap(\.album) }
+    }
+
+    private struct LossyAlbum: Decodable {
+        let album: Album?
+        init(from decoder: Decoder) throws { album = try? Album(from: decoder) }
+    }
+}
+
+extension Album {
+    // A card's second line. On an artist's page, as the web client does: the year, then the first other
+    // album artist ("2019 · Drake"), or just the year when the album is that artist's alone.
+    // Elsewhere, the album artist.
+    func cardSubtitle(onArtistPage artisthash: String? = nil) -> String {
+        guard let artisthash else { return artist }
+        let year = date.map { Date(timeIntervalSince1970: TimeInterval($0)).formatted(.dateTime.year()) }
+        let other = albumartists?.first { $0.artisthash != artisthash }?.name
+        return [year, other].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+// Which of an album's editions to show, and how.
+enum AlbumVersions {
+    // Explicit already has its own badge next to the title.
+    static func shown(_ album: Album) -> [String] {
+        (album.versions ?? []).filter { !$0.isEmpty && $0.lowercased() != "explicit" }
+    }
+
+    // The one tag a card has room for. Next to another edition (on its album screen), the first
+    // version that edition lacks, so a row of editions doesn't repeat the one they share.
+    static func cardLabel(_ album: Album, comparedTo other: Album? = nil) -> String? {
+        let own = shown(album)
+        let theirs = Set(other.map(shown) ?? [])
+        return own.first { !theirs.contains($0) } ?? own.first
+    }
+}
+
+struct Listening: Codable, Hashable {
+    let playduration: Int
+    let playcount: Int
+    let lastplayedAgo: String?
+    let rank: Rank?
+    let topAlbum: Top?
+    let topTrack: Top?
+
+    struct Rank: Codable, Hashable {
+        let position: Int
+        let total: Int
+        let of: String
+    }
+
+    struct Top: Codable, Hashable {
+        let title: String
+        let image: String?
+        let playduration: Int
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case playduration, playcount, rank
+        case lastplayedAgo = "lastplayed_ago"
+        case topAlbum = "top_album"
+        case topTrack = "top_track"
+    }
 }
 
 struct ArtistDetail: Decodable {
     let artist: Artist
     let tracks: [Track]
-    let stats: [ArtistStat]?
+    let listening: Listening?
     let albumSections: [ArtistAlbumSection]
 
-    enum CodingKeys: String, CodingKey { case artist, tracks, stats, albums }
+    enum CodingKeys: String, CodingKey { case artist, tracks, listening, albums }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         artist = try c.decode(Artist.self, forKey: .artist)
         tracks = (try? c.decode([Track].self, forKey: .tracks)) ?? []
-        stats = try? c.decode([ArtistStat].self, forKey: .stats)
-        albumSections = (try? c.decode(ArtistAlbumGroups.self, forKey: .albums))?.sections ?? []
+        listening = try? c.decode(Listening.self, forKey: .listening)
+        let artisthash = artist.artisthash
+        albumSections = ((try? c.decode(ArtistAlbumGroups.self, forKey: .albums))?.sections ?? []).map {
+            ArtistAlbumSection(title: $0.title, albums: $0.albums, artisthash: artisthash)
+        }
     }
 }
 
@@ -365,6 +464,48 @@ struct FavoritesSummary: Decodable {
         let artists: Int
     }
     let count: Count
+    // newest favorites of every kind; kinds the app can't show (such as works) are left out
+    let recents: [RecentFavorite]?
+
+    enum CodingKeys: String, CodingKey { case count, recents }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        count = try c.decode(Count.self, forKey: .count)
+        recents = (try? c.decode([Lenient<RecentFavorite>].self, forKey: .recents))?.compactMap(\.value)
+    }
+}
+
+enum RecentFavorite: Decodable, Identifiable {
+    case album(Album)
+    case artist(Artist)
+    case track(Track)
+
+    var id: String {
+        switch self {
+        case .album(let a): "al:\(a.albumhash)"
+        case .artist(let a): "ar:\(a.artisthash)"
+        case .track(let t): "tr:\(t.trackhash)"
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case type, item }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch try c.decode(String.self, forKey: .type) {
+        case "album": self = .album(try c.decode(Album.self, forKey: .item))
+        case "artist": self = .artist(try c.decode(Artist.self, forKey: .item))
+        case "track": self = .track(try c.decode(Track.self, forKey: .item))
+        default: throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "unsupported recent")
+        }
+    }
+}
+
+// Decodes to nil instead of failing the whole list.
+struct Lenient<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
 }
 
 struct FavoriteTracksPage: Decodable {
@@ -431,6 +572,11 @@ struct AuthResponse: Codable {
     let msg: String?
 }
 
+struct User: Codable {
+    let username: String
+    let image: String?
+}
+
 struct ColorResponse: Codable {
     let color: String?
 }
@@ -442,6 +588,8 @@ struct FavoriteCheckResponse: Codable {
 struct ArtistAlbumSection: Decodable, Hashable {
     let title: String
     let albums: [Album]
+    // The artist whose page these albums are on, so their cards can leave that artist out.
+    var artisthash: String? = nil
 }
 
 struct Folder: Decodable, Identifiable, Hashable {
@@ -491,10 +639,10 @@ extension Playlist {
 }
 
 extension Mix {
-    init(stub id: String, title: String, image: String) {
+    init(stub id: String, title: String, image: String, sourcehash: String = "") {
         self.id = id
         self.title = title
-        self.sourcehash = ""
+        self.sourcehash = sourcehash
         self.trackcount = nil
         self.extra = Extra(type: nil, og_sourcehash: nil,
                            image: MixImageRef(image: image, color: nil), images: nil)
@@ -517,6 +665,7 @@ struct Mix: Codable, Identifiable, Hashable {
     let extra: Extra
     let tagline: String?
     let time: String?
+    var saved: Bool? = nil
 
     struct Extra: Codable, Hashable {
         let type: String?
@@ -535,7 +684,7 @@ struct Mix: Codable, Identifiable, Hashable {
     var ogSourcehash: String { extra.og_sourcehash ?? sourcehash }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, sourcehash, trackcount, extra, time
+        case id, title, sourcehash, trackcount, extra, time, saved
         case tagline = "description"
     }
 
@@ -549,6 +698,7 @@ struct Mix: Codable, Identifiable, Hashable {
         extra = (try? c.decode(Extra.self, forKey: .extra)) ?? Extra(type: nil, og_sourcehash: nil, image: nil, images: nil)
         tagline = try? c.decode(String.self, forKey: .tagline)
         time = try? c.decode(String.self, forKey: .time)
+        saved = try? c.decode(Bool.self, forKey: .saved)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -560,6 +710,7 @@ struct Mix: Codable, Identifiable, Hashable {
         try c.encode(extra, forKey: .extra)
         try c.encodeIfPresent(tagline, forKey: .tagline)
         try c.encodeIfPresent(time, forKey: .time)
+        try c.encodeIfPresent(saved, forKey: .saved)
     }
 
     static func == (lhs: Mix, rhs: Mix) -> Bool { lhs.id == rhs.id }
@@ -573,6 +724,64 @@ struct FavoritesItem: Codable, Hashable {
     let count: Int?
 }
 
+struct LibraryItem: Codable, Hashable {
+    let count: Int?
+}
+
+// A collection of albums and artists, as its card shows it.
+struct MusicCollection: Codable, Hashable, Identifiable {
+    let id: Int
+    let name: String
+    let image: String?
+    var albumCount = 0
+    var artistCount = 0
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, image
+        case albumCount = "album_count"
+        case artistCount = "artist_count"
+    }
+
+    // "2 albums · 1 artist", leaving out a kind it has none of.
+    var countText: String {
+        [(albumCount, "album"), (artistCount, "artist")]
+            .filter { $0.0 > 0 }
+            .map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }
+            .joined(separator: " · ")
+    }
+}
+
+// A collection's page: its albums and artists in the order the server shows them.
+struct CollectionDetail: Decodable {
+    let name: String
+    let items: [Item]
+    let extra: Extra?
+
+    struct Extra: Decodable {
+        let description: String?
+        let image: String?
+    }
+
+    enum Item: Decodable, Hashable, Identifiable {
+        case album(Album)
+        case artist(Artist)
+
+        var id: String {
+            switch self {
+            case .album(let a): "al:\(a.albumhash)"
+            case .artist(let a): "ar:\(a.artisthash)"
+            }
+        }
+
+        private enum CodingKeys: String, CodingKey { case type }
+
+        init(from decoder: Decoder) throws {
+            let type = try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .type)
+            self = type == "artist" ? .artist(try Artist(from: decoder)) : .album(try Album(from: decoder))
+        }
+    }
+}
+
 enum HomeItem: Identifiable, Hashable {
     case album(Album)
     case artist(Artist)
@@ -580,6 +789,9 @@ enum HomeItem: Identifiable, Hashable {
     case playlist(Playlist)
     case mix(Mix)
     case favorites(FavoritesItem)
+    case library(LibraryItem)
+    case folder(Folder)
+    case collection(MusicCollection)
 
     var id: String {
         switch self {
@@ -589,6 +801,9 @@ enum HomeItem: Identifiable, Hashable {
         case .playlist(let p): "pl:\(p.id)"
         case .mix(let m): "mix:\(m.id)"
         case .favorites: "favorites"
+        case .library: "library"
+        case .folder(let f): "fo:\(f.path)"
+        case .collection(let c): "co:\(c.id)"
         }
     }
 
@@ -602,6 +817,13 @@ enum HomeItem: Identifiable, Hashable {
         case "playlist": return (try? d.decode(Playlist.self, from: json)).map(HomeItem.playlist)
         case "mix": return (try? d.decode(Mix.self, from: json)).map(HomeItem.mix)
         case "favorite": return (try? d.decode(FavoritesItem.self, from: json)).map(HomeItem.favorites)
+        case "library": return (try? d.decode(LibraryItem.self, from: json)).map(HomeItem.library)
+        case "collection": return (try? d.decode(MusicCollection.self, from: json)).map(HomeItem.collection)
+        case "folder":
+            // Sent as {path, count}: the name is the path's last component.
+            guard let f = try? d.decode(Folder.self, from: json), !f.path.isEmpty else { return nil }
+            let name = f.name.isEmpty ? (f.path as NSString).lastPathComponent : f.name
+            return .folder(Folder(path: f.path, name: name, trackcount: f.trackcount))
         default: return nil
         }
     }
@@ -612,4 +834,5 @@ struct HomeSection: Identifiable, Hashable {
     let title: String
     let description: String?
     let items: [HomeItem]
+    var labels: [String: String] = [:]
 }

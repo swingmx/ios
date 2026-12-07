@@ -7,7 +7,7 @@ struct LibraryView: View {
     @State private var showSettings = false
     @Namespace private var zoomNS
 
-    private let menu: [LibItem] = [.folders, .artists, .albums, .playlists, .downloads]
+    private let menu: [LibItem] = [.folders, .artists, .albums, .playlists, .savedMixes, .downloads]
 
     var body: some View {
         @Bindable var state = state
@@ -69,22 +69,6 @@ struct LibraryView: View {
                     }
                 }
 
-                if !state.recentAdded.isEmpty {
-                    Section(header: Text("Recently Added")) {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(spacing: 14) {
-                                ForEach(Array(state.recentAdded.enumerated()), id: \.offset) { _, a in
-                                    NavigationLink(value: a) { AlbumCard(album: a, size: 130) }
-                                        .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 6)
-                        }
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                    }
-                }
             }
             .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 100) }
             .listRowBackground(Color(.secondarySystemGroupedBackground))
@@ -103,13 +87,13 @@ struct LibraryView: View {
                     Button {
                         showSettings = true
                     } label: {
-                        Image(systemName: "person.crop.circle")
-                            .font(.system(size: 22))
+                        UserAvatar(size: 22, photoSize: 44)
                             .foregroundStyle(.primary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Settings")
                 }
+                .sharedBackgroundVisibility(state.hasUserImage ? .hidden : .automatic)
             }
             .alert("New Playlist", isPresented: $showingCreateAlert) {
                 TextField("Playlist Name", text: $newPlaylistName)
@@ -136,6 +120,7 @@ struct LibraryView: View {
                 case .favoriteAlbums: AlbumsGridView()
                 case .albums: AlbumsGridView()
                 case .playlists: PlaylistsListView()
+                case .savedMixes: SavedMixesView()
                 case .newestAlbums: RecentlyAddedView()
                 case .recentlyPlayed: AlbumsGridView()
                 case .songs: FavoriteTracksView()
@@ -150,7 +135,6 @@ struct LibraryView: View {
             await state.loadAlbums()
             await state.loadArtists()
             await state.loadPlaylists()
-            if state.recentAdded.isEmpty { await state.loadHome() }
         }
     }
 
@@ -175,6 +159,47 @@ struct LibraryView: View {
                 }
             }
         }
+    }
+}
+
+struct SavedMixesView: View {
+    @Environment(AppState.self) var state
+    @State private var mixes: [Mix]?
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 0) {
+                if let mixes, mixes.isEmpty {
+                    ContentUnavailableView("No Saved Mixes", systemImage: "bookmark",
+                                           description: Text("Mixes you save show up here."))
+                        .padding(.top, 80)
+                } else if mixes == nil {
+                    ProgressView().tint(.secondary).frame(maxWidth: .infinity, minHeight: 200)
+                }
+                ForEach(mixes ?? []) { mix in
+                    NavigationLink(value: mix) {
+                        HStack(spacing: 14) {
+                            MixArtwork(mix: mix, cornerRadius: 6)
+                                .frame(width: 48, height: 48)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(mix.title).font(.system(size: 16)).foregroundStyle(.primary).lineLimit(1)
+                                Text(mix.typeLabel).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.bottom, 100)
+        }
+        .squeezeMiniPlayer(state)
+        .background { AmbientBackground() }
+        .navigationTitle("Saved Mixes")
+        .task { mixes = (try? await API.shared.savedMixes()) ?? mixes ?? [] }
     }
 }
 
@@ -242,6 +267,7 @@ enum LibItem: String, CaseIterable, Identifiable, Hashable {
     case favoriteAlbums = "Favorite Albums"
     case albums = "Albums"
     case playlists = "Playlists"
+    case savedMixes = "Saved Mixes"
     case newestAlbums = "Newest Albums"
     case recentlyPlayed = "Recently Played"
     case songs = "Songs"
@@ -258,6 +284,7 @@ enum LibItem: String, CaseIterable, Identifiable, Hashable {
         case .favoriteAlbums: "heart.fill"
         case .albums: "square.stack"
         case .playlists: "music.note.list"
+        case .savedMixes: "bookmark.fill"
         case .newestAlbums: "sparkles"
         case .recentlyPlayed: "clock.arrow.circlepath"
         case .songs: "music.note"
@@ -273,6 +300,7 @@ enum LibItem: String, CaseIterable, Identifiable, Hashable {
         case .artists: .blue
         case .albums: .blue
         case .playlists: .purple
+        case .savedMixes: .indigo
         case .newestAlbums: .orange
         case .recentlyPlayed: .green
         case .songs: .blue

@@ -39,14 +39,15 @@ extension View {
                 ArtistDetailView(artist: $0).zoomTransition("artist-\($0.artisthash)", in: ns)
             }
             .navigationDestination(for: Playlist.self) {
-                PlaylistDetailView(id: $0.id, name: $0.name).zoomTransition("playlist-\($0.id)", in: ns)
+                PlaylistDetailView(id: $0.id, name: $0.name, playlist: $0).zoomTransition("playlist-\($0.id)", in: ns)
             }
+            .navigationDestination(for: MusicCollection.self) { CollectionDetailView(collection: $0) }
             .navigationDestination(for: Folder.self) { FolderBrowserView(path: $0.path, title: $0.name) }
             .navigationDestination(for: Mix.self) {
                 MixDetailView(mix: $0).zoomTransition("mix-\($0.id)", in: ns)
             }
             .navigationDestination(for: ArtistAlbumSection.self) {
-                ArtistAlbumsGridView(title: $0.title, albums: $0.albums)
+                ArtistAlbumsGridView(title: $0.title, albums: $0.albums, artisthash: $0.artisthash)
             }
     }
 }
@@ -54,7 +55,15 @@ extension View {
 struct AlbumCard: View {
     let album: Album
     var size: CGFloat = 150
+    // The edition this card sits next to, if any, so its tag shows how this one differs.
+    var comparedTo: Album? = nil
+    // The artist whose page the card is on, if any: the second line then shows the year and any other artist.
+    var onArtistPage: String? = nil
+    // what kind of item this is, where a row mixes kinds
+    var kind: CardKind? = nil
     @Environment(\.colorScheme) private var scheme
+
+    private var versionLabel: String? { AlbumVersions.cardLabel(album, comparedTo: comparedTo) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -62,14 +71,11 @@ struct AlbumCard: View {
                 .shadow(color: .black.opacity(scheme == .dark ? 0.6 : 0.14), radius: scheme == .dark ? 8 : 5, y: scheme == .dark ? 4 : 2)
                 .zoomSource("album-\(album.albumhash)")
             VStack(alignment: .leading, spacing: 2) {
-                Text(album.title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(album.artist)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                CardCaption(kind: kind, title: album.title, subtitle: album.cardSubtitle(onArtistPage: onArtistPage))
+                if let v = versionLabel {
+                    AlbumVersionTag(text: v, size: 9)
+                        .padding(.top, 3)
+                }
             }
             .frame(width: size, alignment: .leading)
         }
@@ -119,18 +125,150 @@ struct AlbumMenuItems: View {
 struct ArtistCard: View {
     let artist: Artist
     var size: CGFloat = 110
+    var kind: CardKind? = nil
+    var subtitle: String? = nil
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             ArtistAvatar(artist: artist, size: size)
                 .shadow(color: .black.opacity(scheme == .dark ? 0.4 : 0.12), radius: scheme == .dark ? 6 : 4, y: scheme == .dark ? 3 : 2)
                 .zoomSource("artist-\(artist.artisthash)")
-            Text(artist.name)
+            CardCaption(kind: kind, title: artist.name, subtitle: subtitle, titleLines: 2, centered: true)
+        }
+        .frame(width: size)
+    }
+}
+
+struct TrackCard: View {
+    let track: Track
+    var size: CGFloat = 150
+    var kind: CardKind? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            AlbumArt(track: track, size: size)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            CardCaption(kind: kind, title: track.title, subtitle: track.artist, explicit: track.isExplicit)
+        }
+        .frame(width: size, alignment: .leading)
+    }
+}
+
+struct PlaylistCard: View {
+    let playlist: Playlist
+    var size: CGFloat = 150
+    var kind: CardKind? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            PlaylistImageGrid(playlist: playlist, size: size)
+            CardCaption(kind: kind, title: playlist.name, subtitle: "\(playlist.trackcount) songs")
+        }
+        .frame(width: size, alignment: .leading)
+    }
+}
+
+struct CollectionCard: View {
+    let collection: MusicCollection
+    var size: CGFloat = 150
+    var kind: CardKind? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Img(url: collection.image.flatMap(API.shared.collectionImg), radius: 12)
+                .frame(width: size, height: size)
+            CardCaption(kind: kind, title: collection.name, subtitle: collection.countText)
+        }
+        .frame(width: size, alignment: .leading)
+    }
+}
+
+struct CardCaption: View {
+    var kind: CardKind? = nil
+    let title: String
+    var subtitle: String? = nil
+    var titleLines = 1
+    var centered = false
+    var explicit = false
+
+    var body: some View {
+        VStack(alignment: centered ? .center : .leading, spacing: 2) {
+            if let kind { kind }
+            Text(title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.primary)
-                .lineLimit(1)
-                .frame(width: size)
+                .lineLimit(titleLines)
+                .multilineTextAlignment(centered ? .center : .leading)
+                .explicitBadge(explicit)
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+    }
+}
+
+struct CardKind: View, Equatable {
+    let text: String
+    let color: Color
+
+    static let album = CardKind(text: "Album", color: .orange)
+    static let artist = CardKind(text: "Artist", color: .purple)
+    static let track = CardKind(text: "Track", color: .pink)
+
+    static func color(for item: HomeItem) -> Color {
+        switch item {
+        case .album: .orange
+        case .track: .pink
+        case .folder: .teal
+        case .playlist, .favorites, .library: .green
+        case .mix: .brown
+        case .artist, .collection: .purple
+        }
+    }
+
+    var body: some View {
+        Text(text.uppercased())
+            .font(.system(size: 9, weight: .bold))
+            .foregroundStyle(color)
+            .lineLimit(1)
+    }
+}
+
+// An album edition ("DELUXE", "REMASTER") in the web client's colors: orange caps on a translucent
+// amber fill (its MasterFlag).
+struct AlbumVersionTag: View {
+    let text: String
+    var size: CGFloat = 10
+
+    static let textColor = Color(red: 1, green: 153 / 255, blue: 0)
+    static let fill = Color(red: 184 / 255, green: 108 / 255, blue: 21 / 255).opacity(0.281)
+
+    var body: some View {
+        Text(text.uppercased())
+            .font(.system(size: size, weight: .semibold))
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(Self.textColor)
+            .padding(.horizontal, size * 0.5)
+            .padding(.vertical, size * 0.2)
+            .background(Self.fill, in: RoundedRectangle(cornerRadius: size * 0.4, style: .continuous))
+            .opacity(0.75)
+            .accessibilityLabel(text)
+    }
+}
+
+// Every edition an album names, for its own screen.
+struct AlbumVersionTags: View {
+    let album: Album
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(AlbumVersions.shown(album), id: \.self) { AlbumVersionTag(text: $0) }
         }
     }
 }

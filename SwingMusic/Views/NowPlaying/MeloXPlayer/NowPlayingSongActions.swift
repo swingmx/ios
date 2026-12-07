@@ -4,7 +4,6 @@ struct NowPlayingSongActions: View {
     @Environment(AppState.self) private var state
 
     let song: Song
-    var showsFavoriteButton = true
 
     @State private var isFavorite = false
     @State private var showSleepTimer = false
@@ -13,10 +12,7 @@ struct NowPlayingSongActions: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            if showsFavoriteButton {
-                favoriteButton
-            }
-
+            favoriteButton
             songMenu
         }
         .task(id: song.trackhash) { await refreshFavorite() }
@@ -59,35 +55,7 @@ struct NowPlayingSongActions: View {
 
     private var songMenu: some View {
         Menu {
-            Button {
-                showPlaylistSheet = true
-            } label: {
-                Label("Add to Playlist…", systemImage: "music.note.list")
-            }
-
-            Button {
-                state.navigationTarget = .album(
-                    Album(
-                        stub: song.albumhash,
-                        title: song.album,
-                        image: song.image,
-                        date: song.date,
-                        albumartists: song.albumartists
-                    )
-                )
-            } label: {
-                Label("Go to Album", systemImage: "square.stack")
-            }
-
-            if !song.artisthash.isEmpty {
-                Button {
-                    state.navigationTarget = .artist(
-                        Artist(stub: song.artisthash, name: song.artist)
-                    )
-                } label: {
-                    Label("Go to Artist", systemImage: "music.mic")
-                }
-            }
+            TrackMenuItems(track: song, showsPlayNext: false) { showPlaylistSheet = true }
 
             Divider()
 
@@ -99,7 +67,6 @@ struct NowPlayingSongActions: View {
                     systemImage: "moon"
                 )
             }
-
         } label: {
             Image(systemName: "ellipsis")
                 .font(.title3.weight(.medium))
@@ -109,6 +76,10 @@ struct NowPlayingSongActions: View {
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
+        // opening upward, iOS would otherwise list the items bottom to top
+        .menuOrder(.fixed)
+        // the player sits outside the app's tint, so menu icons would turn system blue
+        .tint(.primary)
         .accessibilityLabel("More")
     }
 

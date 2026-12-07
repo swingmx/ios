@@ -27,6 +27,7 @@ struct NowPlayingView: View {
     @State private var artworkPageFrame = CGRect.zero
     @State private var entersPageFromHiddenQueue = false
     @State private var transitionSourcePage: NowPlayingPage
+    @Environment(AppState.self) private var appState
     @State private var transitionDestinationPage: NowPlayingPage
     @State private var pageTransitionResetGeneration = 0
     @State private var lyricsEntranceState:
@@ -230,6 +231,15 @@ struct NowPlayingView: View {
         }
         .onChange(of: player.currentSong?.id) {
             resetPodcastPageIfNeeded()
+        }
+        // the popup keeps this view alive, so a closed player would reopen on the last page
+        .task(id: appState.showPlayer) {
+            guard !appState.showPlayer, page != .artwork else { return }
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            page = .artwork
+            transitionSourcePage = .artwork
+            transitionDestinationPage = .artwork
         }
     }
 
@@ -461,8 +471,9 @@ struct NowPlayingView: View {
 
             if page != .artwork {
                 sharedPortraitSongHeader(for: song)
+                    .frame(maxHeight: .infinity, alignment: .top)
                     .offset(y: sharedPortraitSongHeaderOffset)
-                    .clipped()
+                    .clipShape(QueueListClip(active: true))
                     .transition(
                         NowPlayingPageTransition.songHeader(
                             reducesMotion: accessibilityReduceMotion
@@ -478,7 +489,8 @@ struct NowPlayingView: View {
                 if frame.width > 0 {
                     NowPlayingPortraitArtwork(
                         song: song,
-                        isArtworkPage: page == .artwork
+                        isArtworkPage: page == .artwork,
+                        cornerRadius: page == .artwork ? 12 : 9
                     )
                     .frame(
                         width: frame.width,
@@ -486,7 +498,11 @@ struct NowPlayingView: View {
                     )
                     .contentShape(.rect)
                     .onTapGesture {
-                        guard page != .artwork else { return }
+                        if page == .artwork {
+                            guard let t = AudioPlayer.shared.current else { return }
+                            appState.navigationTarget = .album(Album(stub: t.albumhash, title: t.album, image: t.image, date: t.date, albumartists: t.albumartists))
+                            return
+                        }
                         withAnimation(
                             accessibilityReduceMotion
                                 ? nil
@@ -499,7 +515,7 @@ struct NowPlayingView: View {
                         }
                     }
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityLabel("Back to artwork")
+                    .accessibilityLabel(page == .artwork ? "Open album" : "Back to artwork")
                     .position(
                         x: frame.midX + Self.portraitHorizontalPadding,
                         y: frame.midY
@@ -510,7 +526,7 @@ struct NowPlayingView: View {
                             : .smooth(duration: 0.48),
                         value: isPortraitArtworkExpanded
                     )
-                    .allowsHitTesting(page != .artwork)
+                    .clipShape(QueueListClip(active: page == .queue))
                 }
             }
             .clipShape(VerticalOnlyClip())
@@ -681,7 +697,8 @@ struct NowPlayingView: View {
             artworkNamespace: pageArtworkNamespace,
             usesReferenceLayout: true,
             usesArtworkTransition: false,
-            showsArtwork: false
+            showsArtwork: false,
+            compact: page == .queue
         )
     }
 
@@ -690,11 +707,11 @@ struct NowPlayingView: View {
         let inner = size.width - portraitHorizontalPadding * 2
         let artworkSize = max(
             170,
-            min(inner + 16, size.height - NowPlayingBottomControls.coreHeight - 92)
+            min(inner + 16, size.height - NowPlayingBottomControls.coreHeight - 92 - NowPlayingSourceHeader.height)
         )
         return CGRect(
             x: (inner - artworkSize) / 2,
-            y: 8,
+            y: 8 + NowPlayingSourceHeader.height,
             width: artworkSize,
             height: artworkSize
         )
@@ -1047,5 +1064,15 @@ private enum NowPlayingLyricsEntranceState: Hashable {
 private struct VerticalOnlyClip: Shape {
     func path(in rect: CGRect) -> Path {
         Path(rect.insetBy(dx: -1_000, dy: 0))
+    }
+}
+
+// The queue list's area, above the bottom controls: the song header and its artwork follow the list but stay inside it.
+private struct QueueListClip: Shape {
+    let active: Bool
+
+    func path(in rect: CGRect) -> Path {
+        guard active else { return Path(rect.insetBy(dx: -10_000, dy: -10_000)) }
+        return Path(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height - NowPlayingBottomControls.coreHeight))
     }
 }

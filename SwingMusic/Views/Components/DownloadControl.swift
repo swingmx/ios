@@ -5,6 +5,7 @@ struct DownloadControl: View {
     var size: CGFloat = 46
     var group: DownloadManager.DownloadGroup? = nil
     @ObservedObject private var dm = DownloadManager.shared
+    @ObservedObject private var progressStore = DownloadProgress.shared
 
     private var total: Int { tracks.count }
 
@@ -14,7 +15,7 @@ struct DownloadControl: View {
 
     private var activeProgress: Double {
         tracks.reduce(0.0) { acc, t in
-            if case .downloading(let p) = dm.downloads[t.trackhash] { return acc + p }
+            if case .downloading = dm.downloads[t.trackhash] { return acc + (progressStore.values[t.trackhash] ?? 0) }
             return acc
         }
     }
@@ -67,7 +68,7 @@ struct DownloadControl: View {
             .animation(.spring(response: 0.3, dampingFraction: 0.7), value: allDone)
         }
         .buttonStyle(Pressed())
-        .accessibilityLabel(allDone ? "Downloaded" : isActive ? "Downloading" : "Download")
+        .accessibilityLabel(allDone ? "Downloaded" : isActive ? "Cancel Download" : "Download")
     }
 
     private func tap() {
@@ -75,7 +76,7 @@ struct DownloadControl: View {
         if allDone {
             if let group { dm.removeGroup(group) } else { for t in tracks { dm.removeDownload(t) } }
         } else if isActive {
-            return
+            if let group { dm.removeGroup(group) } else { for t in tracks { dm.cancel(t) } }
         } else {
             dm.downloadAll(tracks, group: group)
         }
@@ -232,6 +233,8 @@ struct CollectionActionsMenu: View {
     var group: DownloadManager.DownloadGroup?
     var queueTracks: (() async -> [Track])?
     var download: (() async -> Void)?
+    var saved: Bool? = nil
+    var toggleSaved: (() -> Void)? = nil
     @ObservedObject private var dm = DownloadManager.shared
     @Environment(\.displayScale) private var displayScale
     @Environment(\.leavesAfterDownloadRemoval) private var leavesAfterRemoval
@@ -265,7 +268,7 @@ struct CollectionActionsMenu: View {
         let done = hashes.reduce(0.0) { acc, hash in
             switch dm.downloads[hash] {
             case .completed: acc + 1
-            case .downloading(let p): acc + p
+            case .downloading: acc + (DownloadProgress.shared.values[hash] ?? 0)
             default: acc
             }
         }
@@ -288,12 +291,20 @@ struct CollectionActionsMenu: View {
     }
 
     var body: some View {
+        let _ = Self._printChanges()
         Menu {
             Button { enqueue { AudioPlayer.shared.addNext($0) } } label: {
                 Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
             }
             Button { enqueue { AudioPlayer.shared.addLast($0) } } label: {
                 Label("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+            }
+            if let toggleSaved {
+                Button(action: toggleSaved) {
+                    saved == true
+                        ? Label("Remove from Saved Mixes", systemImage: "bookmark.slash")
+                        : Label("Save Mix", systemImage: "bookmark")
+                }
             }
             Divider()
             if let group {
@@ -303,8 +314,10 @@ struct CollectionActionsMenu: View {
                         if leavesAfterRemoval { dismiss() }
                     } label: { Label("Remove Download", systemImage: "trash") }
                 } else if isDownloading {
-                    Button {} label: {
-                        Label { Text("Downloading") } icon: { progressIcon }
+                    Button(role: .destructive) {
+                        dm.removeGroup(savedGroup ?? group)
+                    } label: {
+                        Label { Text("Cancel Download") } icon: { progressIcon }
                     }
                 } else {
                     Button {

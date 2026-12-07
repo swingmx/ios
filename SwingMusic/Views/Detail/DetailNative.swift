@@ -1,5 +1,13 @@
 import SwiftUI
 
+// The horizontal inset on album and artist screens. The Play button sits at it, and headers, track
+// rows and card rows use it too so their leading edges line up with Play. 24 pt sits just inside the
+// floating mini player's glass edge (about 20–21 pt in from the screen edge on iPhone), so rows line
+// up with it and none of their edges show past its rim as they scroll under it.
+enum DetailLayout {
+    static let inset: CGFloat = 24
+}
+
 struct DetailPlayButtons: View {
     let play: () -> Void
     let shuffle: () -> Void
@@ -26,7 +34,7 @@ struct DetailPlayButtons: View {
             }
             .buttonStyle(DetailButtonStyle(prominent: false, accent: tint ?? .appAccent))
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, DetailLayout.inset)
     }
 }
 
@@ -172,7 +180,7 @@ struct DetailFooter: View {
 
 // The "Stats" row on artist and album screens: listening stats the server computes for a group of tracks.
 struct StatsRow: View {
-    let stats: [ArtistStat]
+    let listening: Listening
     // Tints stat icons; the screen's artist or album color.
     let color: String?
 
@@ -181,40 +189,82 @@ struct StatsRow: View {
             Text("Stats")
                 .font(.title2.bold())
                 .foregroundStyle(.primary)
-                .padding(.horizontal, 18)
+                .padding(.horizontal, DetailLayout.inset)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
-                    ForEach(stats, id: \.self) { stat in
-                        card(stat)
+                    if let rank = listening.rank {
+                        rankCard(rank)
+                    }
+                    card(icon: "clock.fill", value: Self.time(listening.playduration), text: "listened all time")
+                    card(icon: "play.fill", value: Self.plays(listening.playcount),
+                         text: listening.lastplayedAgo.map { "last played \($0)" } ?? "not played yet")
+                    if let album = listening.topAlbum {
+                        card(image: album.image, value: album.title,
+                             text: "top album (\(Self.time(album.playduration)))")
+                    }
+                    if let track = listening.topTrack {
+                        card(image: track.image, value: track.title,
+                             text: "top track (\(Self.time(track.playduration)))")
                     }
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, DetailLayout.inset)
             }
         }
     }
 
-    private func card(_ stat: ArtistStat) -> some View {
+    private func rankCard(_ rank: Listening.Rank) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(rank.of == "albums" ? "Album rank" : "Artist rank")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Text("#\(rank.position)")
+                .font(.system(size: 42, weight: .heavy))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Text("of \(rank.total) \(rank.total == 1 ? String(rank.of.dropLast()) : rank.of)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(14)
+        .frame(width: 150, height: 130, alignment: .topLeading)
+        .background(alignment: .bottomTrailing) {
+            Text("\(rank.position)")
+                .font(.system(size: 136, weight: .heavy))
+                .foregroundStyle(Color.primary.opacity(0.035))
+                .fixedSize()
+                .offset(x: 6, y: 36)
+                .accessibilityHidden(true)
+        }
+        .background(DetailCardFill.color)
+        .clipShape(.rect(cornerRadius: 20))
+    }
+
+    private func card(icon: String? = nil, image: String? = nil, value: String, text: String) -> some View {
         let accent = color.flatMap { Color(rgbString: $0) } ?? .appAccent
         return VStack(alignment: .leading, spacing: 0) {
-            if let image = stat.image, !image.isEmpty {
+            if let image, !image.isEmpty {
                 Img(url: API.shared.img(image, size: "small"), radius: 6)
                     .frame(width: 32, height: 32)
             } else {
-                Image(systemName: Self.icon(stat.cssclass))
+                Image(systemName: icon ?? "music.note")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 32, height: 32)
                     .background(accent.gradient, in: .circle)
             }
             Spacer(minLength: 12)
-            Text(stat.value)
+            Text(value)
                 .font(.title3.weight(.bold))
                 .fontDesign(.rounded)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-            Text(stat.text)
+            Text(text)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -224,14 +274,13 @@ struct StatsRow: View {
         .background(DetailCardFill.color, in: .rect(cornerRadius: 20))
     }
 
-    static func icon(_ cssclass: String) -> String {
-        switch cssclass {
-        case "play_duration": "clock.fill"
-        case "played": "play.circle.fill"
-        case "toptrack": "music.note"
-        case "topalbum": "square.stack.fill"
-        case "completeness": "checkmark.circle.fill"
-        default: "chart.bar.fill"
-        }
+    static func time(_ seconds: Int) -> String {
+        let h = seconds / 3600, m = (seconds % 3600) / 60
+        if h > 0 { return "\(h) hr \(m) min" }
+        return "\(m) \(m == 1 ? "minute" : "minutes")"
+    }
+
+    static func plays(_ count: Int) -> String {
+        "\(count) \(count == 1 ? "play" : "plays")"
     }
 }

@@ -180,10 +180,14 @@ final class DownloadManager: ObservableObject {
     // Stops a track that has not finished downloading. One already transferring is discarded when it completes.
     private func markFailed(_ track: Track) {
         if cancelled.remove(track.trackhash) != nil {
-            downloads.removeValue(forKey: track.trackhash)
+            if downloads[track.trackhash] != .queued { downloads.removeValue(forKey: track.trackhash) }
         } else {
             downloads[track.trackhash] = .failed
         }
+    }
+
+    func cancel(_ track: Track) {
+        cancelPending(track.trackhash)
     }
 
     private func cancelPending(_ hash: String) {
@@ -191,8 +195,17 @@ final class DownloadManager: ObservableObject {
         forgetUnfinished(hash)
         if case .downloading = downloads[hash] {
             cancelled.insert(hash)
+            stopTransfers { $0.contains(hash) }
         }
         downloads.removeValue(forKey: hash)
+    }
+
+    private nonisolated func stopTransfers(where matches: @escaping @Sendable (String) -> Bool) {
+        Net.session.getAllTasks { tasks in
+            for task in tasks where task is URLSessionDownloadTask && matches(task.originalRequest?.url?.absoluteString ?? "") {
+                task.cancel()
+            }
+        }
     }
 
     func removeAll() {
@@ -209,10 +222,12 @@ final class DownloadManager: ObservableObject {
             }
         }
         savedMixes.removeAll()
-        cancelled.formUnion(downloads.compactMap { hash, state in
+        let transferring = downloads.compactMap { hash, state -> String? in
             if case .downloading = state { return hash }
             return nil
-        })
+        }
+        cancelled.formUnion(transferring)
+        stopTransfers { url in transferring.contains { url.contains($0) } }
         downloads.removeAll()
         downloadedTracks.removeAll()
         downloadedHashes.removeAll()
@@ -252,6 +267,7 @@ final class DownloadManager: ObservableObject {
         }
 
         downloads[track.trackhash] = .downloading(progress: 0)
+        DownloadProgress.shared.values[track.trackhash] = 0
 
         do {
             let hash = track.trackhash
@@ -261,7 +277,7 @@ final class DownloadManager: ObservableObject {
             let reporter = DownloadProgressReporter(estimatedTotalBytes: estimatedBytes) { [weak self] p in
                 Task { @MainActor in
                     if case .downloading = self?.downloads[hash] {
-                        self?.downloads[hash] = .downloading(progress: p)
+                        DownloadProgress.shared.update(hash, p)
                     }
                 }
             }
@@ -554,5 +570,16 @@ final class DownloadProgressReporter: @unchecked Sendable {
         guard p - lastReported >= step || (p >= 0.99 && lastReported < 0.99) else { return }
         lastReported = p
         onProgress(p)
+    }
+}
+
+@MainActor
+final class DownloadProgress: ObservableObject {
+    static let shared = DownloadProgress()
+    @Published var values: [String: Double] = [:]
+
+    func update(_ hash: String, _ progress: Double) {
+        guard abs(progress - (values[hash] ?? 0)) >= 0.01 || progress >= 1 else { return }
+        values[hash] = progress
     }
 }

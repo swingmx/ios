@@ -8,8 +8,11 @@ struct AlbumDetailView: View {
     @State private var detail: AlbumDetail?
     @State private var loading = true
     @State private var bgImage: UIImage?
-    @State private var coverColors: [Color] = []
     @State private var isOfflineCopy = false
+    @State private var similar: [Album] = []
+    @State private var coverColors: [Color] = []
+    // The size class, not the device: an unfolded iPhone Duo has iPad-like room.
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var hash: String { album.albumhash }
     private var info: Album { detail?.info ?? album }
@@ -26,28 +29,13 @@ struct AlbumDetailView: View {
                     .detailScrollTitle(info.title, after: 330)
             }
         }
-        .detailBackground(bgImage, color: info.color)
+        .detailBackground(bgImage)
         .environment(\.heartParticleColors, coverColors)
         .task(id: bgImage.map { ObjectIdentifier($0) }) {
             guard let img = bgImage else { return }
             coverColors = await Task.detached(priority: .utility) { CoverPalette.colors(of: img) }.value
         }
-        .toolbar {
-            if let d = detail {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    FavoriteButton(isFavorite: state.isAlbumFavorite(d.info)) {
-                        let album = d.info
-                        Task { await state.setAlbumFavorite(album, !state.isAlbumFavorite(album)) }
-                    }
-                    CollectionActionsMenu(
-                        tracks: sortedTracks(d.tracks),
-                        group: DownloadManager.DownloadGroup(
-                            id: "album:\(hash)", kind: .album, name: d.info.title,
-                            image: d.info.image, trackHashes: d.tracks.map { $0.trackhash })
-                    )
-                }
-            }
-        }
+        .toolbar { toolbarItems }
         .environment(\.leavesAfterDownloadRemoval, isOfflineCopy)
         .task {
             // The background comes from the artwork already known, without waiting for the details.
@@ -69,10 +57,26 @@ struct AlbumDetailView: View {
                         totalSeconds: d.info.duration ?? d.tracks.reduce(0) { $0 + $1.duration },
                         copyright: d.info.copyright
                     )
-                    // Saved stats are frozen at download time, so they are only shown live.
-                    if !isOfflineCopy, let stats = d.stats, !stats.isEmpty {
-                        StatsRow(stats: stats, color: d.info.color)
-                            .padding(.top, 28)
+                    // Below the tracks in the web client's order. None of it is kept offline.
+                    if !isOfflineCopy {
+                        if let others = d.otherVersions, !others.isEmpty {
+                            albumRow("Other Versions", albums: others, comparedTo: d.info)
+                                .padding(.top, 28)
+                        }
+                        ForEach(d.moreFromSections, id: \.artist.artisthash) { section in
+                            albumRow("More from \(section.artist.name)", albums: section.albums,
+                                     link: Artist(stub: section.artist.artisthash, name: section.artist.name))
+                                .padding(.top, 28)
+                        }
+                        // Saved stats are frozen at download time, so they are only shown live.
+                        if let listening = d.listening {
+                            StatsRow(listening: listening, color: d.info.color)
+                                .padding(.top, 28)
+                        }
+                        if !similar.isEmpty {
+                            albumRow("Similar Albums", albums: similar)
+                                .padding(.top, 28)
+                        }
                     }
                 } else if loading {
                     ProgressView().tint(.secondary).frame(maxWidth: .infinity, minHeight: 200)
@@ -86,6 +90,24 @@ struct AlbumDetailView: View {
             }
         }
         .trackSwipeContainer()
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarItems: some ToolbarContent {
+        if let d = detail {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                FavoriteButton(isFavorite: state.isAlbumFavorite(d.info)) {
+                    let album = d.info
+                    Task { await state.setAlbumFavorite(album, !state.isAlbumFavorite(album)) }
+                }
+                CollectionActionsMenu(
+                    tracks: sortedTracks(d.tracks),
+                    group: DownloadManager.DownloadGroup(
+                        id: "album:\(hash)", kind: .album, name: d.info.title,
+                        image: d.info.image, trackHashes: d.tracks.map { $0.trackhash })
+                )
+            }
+        }
     }
 
     // Wide screens: details on the left, songs with more columns on the right.
@@ -105,7 +127,7 @@ struct AlbumDetailView: View {
                     } label: {
                         Text(info.artist)
                             .font(.title3)
-                            .foregroundStyle(.tint)
+                            .foregroundStyle(Color.appAccent)
                     }
                     .buttonStyle(.plain)
                     Text(Self.subtitle(info, tracks: tracks))
@@ -139,8 +161,8 @@ struct AlbumDetailView: View {
         } songs: {
             if let d = detail {
                 trackList(d)
-                if !isOfflineCopy, let stats = d.stats, !stats.isEmpty {
-                    StatsRow(stats: stats, color: d.info.color)
+                if !isOfflineCopy, let listening = d.listening {
+                    StatsRow(listening: listening, color: d.info.color)
                         .padding(.top, 28)
                 }
             } else if loading {
@@ -152,6 +174,7 @@ struct AlbumDetailView: View {
                     .frame(maxWidth: .infinity, minHeight: 200)
             }
         }
+        .trackSwipeContainer()
     }
 
     private var header: some View {
@@ -180,13 +203,24 @@ struct AlbumDetailView: View {
                 } label: {
                     Text(info.artist)
                         .font(.title3)
-                        .foregroundStyle(.tint)
+                        .foregroundStyle(Color.appAccent)
                 }
                 .buttonStyle(.plain)
-                Text(Self.subtitle(info, tracks: tracks))
-                    .font(.caption.weight(.semibold))
-                    .textCase(.uppercase)
-                    .foregroundStyle(.secondary)
+                // "GENRE · YEAR · DELUXE", the editions as tags after the year.
+                HStack(spacing: 5) {
+                    let subtitle = Self.subtitle(info, tracks: tracks)
+                    let hasVersions = !AlbumVersions.shown(info).isEmpty
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                    }
+                    if hasVersions {
+                        if !subtitle.isEmpty { Text("·") }
+                        AlbumVersionTags(album: info)
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .textCase(.uppercase)
+                .foregroundStyle(.secondary)
             }
 
             DetailPlayButtons(
@@ -200,11 +234,52 @@ struct AlbumDetailView: View {
         .padding(.horizontal, 20)
     }
 
-    // The size class, not the device: an unfolded iPhone Duo has iPad-like room.
-    @Environment(\.horizontalSizeClass) private var sizeClass
+    // Laid out like the artist page's album rows. With `comparedTo`, each card's tag names what sets it
+    // apart from that album; with `link`, the title opens it.
+    private func albumRow(_ title: String, albums: [Album], comparedTo current: Album? = nil,
+                          link: Artist? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Group {
+                if let link {
+                    NavigationLink(value: link) { rowTitle(title, chevron: true) }
+                        .buttonStyle(.plain)
+                } else {
+                    rowTitle(title, chevron: false)
+                }
+            }
+            .padding(.horizontal, DetailLayout.inset)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(albums) { a in
+                        NavigationLink(value: a) {
+                            AlbumCard(album: a, size: 140, comparedTo: current)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, DetailLayout.inset)
+            }
+        }
+    }
+
+    private func rowTitle(_ title: String, chevron: Bool) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.title2.bold())
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            if chevron {
+                Image(systemName: "chevron.right")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(.rect)
+    }
 
     private var coverSize: CGFloat {
-        sizeClass == .regular ? 320 : 270
+        UIDevice.current.userInterfaceIdiom == .pad ? 320 : 270
     }
 
     // "GENRE · YEAR". The genre comes from the tracks, so before they load it is just the year.
@@ -272,6 +347,8 @@ struct AlbumDetailView: View {
     private func load() async {
         if let d = try? await API.shared.album(hash) {
             detail = d
+            loading = false
+            await loadSimilar(d.info)
         } else {
             let dl = DownloadManager.shared.downloadedTracks.filter { $0.albumhash == hash }
             if !dl.isEmpty {
@@ -281,6 +358,14 @@ struct AlbumDetailView: View {
             }
         }
         loading = false
+    }
+
+    // Fetched after the album, as the web client does, so it never holds up the tracks. The server picks
+    // at random, so this stays as first loaded while the screen is open.
+    private func loadSimilar(_ album: Album) async {
+        guard similar.isEmpty, let artist = album.albumartists?.first?.artisthash, !artist.isEmpty,
+              let albums = try? await API.shared.similarAlbums(artisthash: artist) else { return }
+        similar = albums.filter { $0.albumhash != album.albumhash }
     }
 
     private func loadBgImage(_ image: String) async {

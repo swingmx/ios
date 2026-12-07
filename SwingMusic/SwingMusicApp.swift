@@ -5,9 +5,13 @@ struct SwingMusicApp: App {
     @State private var state = AppState()
     @AppStorage(ShakeToReport.key) private var shakeToReport = false
     @Environment(\.scenePhase) private var scenePhase
+    #if DEBUG
+    @State private var debugPlayOn = false
+    #endif
 
     @MainActor
     private func reloadAfterServerSwitch() async {
+        await state.loadUser()
         await state.loadHome()
         await state.loadHomeSections()
         await state.loadPlaylists()
@@ -28,7 +32,9 @@ struct SwingMusicApp: App {
             .environment(state)
             .preferredColorScheme(state.appearanceMode.colorScheme)
             .onChange(of: scenePhase) { _, phase in
+                if phase == .background { RemoteControl.shared.didEnterBackground() }
                 if phase == .active {
+                    RemoteControl.shared.start()
                     Task {
                         if await API.shared.ensureReachable() { await reloadAfterServerSwitch() }
                         await ScrobbleQueue.shared.flush()
@@ -41,6 +47,7 @@ struct SwingMusicApp: App {
                 } else if await API.shared.ensureReachable() {
                     await reloadAfterServerSwitch()
                 }
+                RemoteControl.shared.start()
             }
             .onShake { if shakeToReport { state.beginBugReport() } }
             .sheet(isPresented: $state.showBugReport) {
@@ -57,6 +64,8 @@ struct SwingMusicApp: App {
                         DebugCapture.runIfRequested(state: state)
                     }
             )
+            .sheet(isPresented: $debugPlayOn) { PlayOnSheet() }
+            .onReceive(NotificationCenter.default.publisher(for: DebugCapture.showPlayOn)) { _ in debugPlayOn = true }
             #endif
         }
     }

@@ -18,15 +18,21 @@ final class AudioPlayer: ObservableObject {
     private var baseOrder: [Track] = []
 
     @Published var source: PlaySource = .none
+    @Published var sourceName = ""
 
     enum PlaySource: Equatable {
         case album(String)
         case artist(String)
         case playlist(String)
+        case collection(String)
         case folder(String)
         case search(String)
         case favorite
         case mix(id: String, sourcehash: String)
+        case work(String)
+        case downloads
+        case library
+        case home(String)
         case none
 
         var token: String {
@@ -34,10 +40,15 @@ final class AudioPlayer: ObservableObject {
             case .album(let h): "al:\(h)"
             case .artist(let h): "ar:\(h)"
             case .playlist(let id): "pl:\(id)"
+            case .collection(let id): "co:\(id)"
             case .folder(let p): "fo:\(p)"
             case .search(let q): "q:\(q)"
             case .favorite: "favorite"
             case .mix(let id, let sh): "mix:\(id).\(sh)"
+            case .work(let h): "wk:\(h)"
+            case .downloads: "downloads"
+            case .library: "library"
+            case .home(let title): "home:\(title)"
             case .none: ""
             }
         }
@@ -48,43 +59,82 @@ final class AudioPlayer: ObservableObject {
                 token.hasPrefix(prefix) ? String(token.dropFirst(prefix.count)) : nil
             }
             if token == "favorite" { self = .favorite }
+            else if token == "downloads" { self = .downloads }
+            else if token == "library" { self = .library }
+            else if let t = after("home:") { self = .home(t) }
             else if let h = after("al:") { self = .album(h) }
             else if let h = after("ar:") { self = .artist(h) }
             else if let id = after("pl:") { self = .playlist(id) }
+            else if let id = after("co:") { self = .collection(id) }
             else if let p = after("fo:") { self = .folder(p) }
             else if let q = after("q:") { self = .search(q) }
+            else if let h = after("wk:") { self = .work(h) }
             else if let m = after("mix:"), let dot = m.lastIndex(of: ".") {
                 // The source hash has no dots, so the last one separates it from the mix id.
                 self = .mix(id: String(m[..<dot]), sourcehash: String(m[m.index(after: dot)...]))
             } else { self = .none }
         }
+
+        /// The small caps line above the name in Now Playing.
+        var label: String {
+            switch self {
+            case .album: "Playing from Album"
+            case .artist: "Playing from Artist"
+            case .playlist: "Playing from Playlist"
+            case .collection: "Playing from Collection"
+            case .folder: "Playing from Folder"
+            case .search: "Playing from Search"
+            case .mix: "Playing from Mix"
+            case .work: "Playing from Work"
+            case .favorite, .downloads, .library, .home, .none: "Playing from"
+            }
+        }
+    }
+
+    /// The source's display name when no screen supplied one, worked out from the queue where possible.
+    nonisolated static func defaultName(_ source: PlaySource, in tracks: [Track]) -> String {
+        switch source {
+        case .album(let h): tracks.first { $0.albumhash == h }?.album ?? ""
+        case .artist(let h):
+            tracks.lazy.compactMap { t in t.artists?.first { $0.artisthash == h }?.name ?? (t.artisthash == h ? t.artist : nil) }
+                .first ?? ""
+        case .folder(let p): (p as NSString).lastPathComponent
+        case .search(let q): "\u{201C}\(q)\u{201D}"
+        case .favorite: "Your Favorite Tracks"
+        case .downloads: "Downloads"
+        case .library: "Your Library"
+        case .home(let title): title
+        case .playlist, .collection, .mix, .work, .none: ""
+        }
     }
 
     @Published var playing = false
+    @Published private(set) var handingOff = false
+    @Published var switchingTarget = false
     @Published var time: Double = 0
     @Published var total: Double = 0
-    @Published var volume: Float = 0.8 {
-        didSet { player?.volume = volume }
+    @Published var volume: Float = 1 {
+        didSet { player?.volume = gain }
+    }
+    var gain: Float { Self.gain(volume) }
+
+    nonisolated static func gain(_ position: Float) -> Float {
+        let pos = min(max(position, 0), 1)
+        if pos <= 0 || pos >= 1 { return pos }
+        var g = powf(powf(10, -50 / 20), 1 - pos)
+        if pos < 0.05 { g *= pos / 0.05 }
+        return min(max(g, 0), 1)
     }
 
     private var timeAnchor: Double = 0
     private var timeAnchorDate: Date = .distantPast
     @Published var shuffle = false
-    @Published var loop: LoopMode = .off
+    @Published var loop: LoopMode = .all
     @Published var crossfadeDuration: Double = UserDefaults.standard.double(forKey: "crossfadeDuration") {
         didSet {
             UserDefaults.standard.set(crossfadeDuration, forKey: "crossfadeDuration")
-            // A track prepared for AutoMix starts at its cue point, not at the beginning.
-            if (oldValue > 0) != (crossfadeDuration > 0), !isCrossfading { discardPrepared() }
         }
     }
-    @Published var autoplay: Bool = UserDefaults.standard.bool(forKey: "autoplay") {
-        didSet {
-            UserDefaults.standard.set(autoplay, forKey: "autoplay")
-            if autoplay { extendForAutoplayIfNeeded() }
-        }
-    }
-    private var autoplayLoading = false
     @Published var audioQuality: AudioQuality = AudioQuality(rawValue: UserDefaults.standard.string(forKey: "audioQuality") ?? "high") ?? .high {
         didSet {
             UserDefaults.standard.set(audioQuality.rawValue, forKey: "audioQuality")
@@ -103,7 +153,7 @@ final class AudioPlayer: ObservableObject {
             case .low: "Low (128 kbps)"
             case .medium: "Medium (256 kbps)"
             case .high: "High (320 kbps)"
-            case .lossless: "Lossless"
+            case .lossless: "Original"
             }
         }
 
@@ -112,18 +162,21 @@ final class AudioPlayer: ObservableObject {
             case .low: "128 kbps"
             case .medium: "256 kbps"
             case .high: "320 kbps"
-            case .lossless: "Lossless"
+            case .lossless: "Original"
             }
         }
     }
 
-    private var streamParams: (container: String, quality: String) {
-        switch audioQuality {
-        case .low:      return ("mp3", "128")
-        case .medium:   return ("mp3", "256")
-        case .high:     return ("mp3", "320")
-        case .lossless: return ("flac", "original")
+    /// The transcode bitrate to ask for, if the server transcodes and it's below the file's own.
+    private func streamBitrate(for track: Track) -> Int? {
+        let kbps: Int? = switch audioQuality {
+        case .low: 128
+        case .medium: 256
+        case .high: 320
+        case .lossless: nil
         }
+        guard let kbps, API.shared.canTranscode, (track.bitrate ?? .max) > kbps else { return nil }
+        return kbps
     }
 
     enum LoopMode { case off, all, one }
@@ -134,11 +187,12 @@ final class AudioPlayer: ObservableObject {
     private var obs: Any?
     private var statusObs: NSKeyValueObservation?
     private var assetLoader: AuthStreamLoader?
+    // The outgoing track's loader, kept until its crossfade ends.
+    private var fadingLoader: AuthStreamLoader?
     // The play being counted for the server; see PlaySession.
     private var session: PlaySession?
     private var sessionSavedAt = 0.0
     private var lastActivitySecond = -1
-    private var widgetCommandPoll: AnyCancellable?
     private var lastWidgetCommandAt: TimeInterval = 0
 
     private enum WidgetPlaybackCommand: String {
@@ -159,10 +213,17 @@ final class AudioPlayer: ObservableObject {
 
     private var queueCancellables = Set<AnyCancellable>()
 
+    private var rc: RemoteControl { .shared }
+    private(set) var isController = false
+    var isLoaded: Bool { player != nil }
+    var isAudible: Bool { player?.timeControlStatus == .playing }
+    var isStarting: Bool { handingOff }
+    private var pendingStart: (time: Double, play: Bool)?
+
     private init() {
+        // Activated only when playback starts, so opening the app doesn't stop other apps' audio.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
-        try? AVAudioSession.sharedInstance().setActive(true)
-        remote()
+        setRemoteCommands(true)
         setupWidgetCommandPolling()
         observeInterruptions()
         restoreQueue()
@@ -181,8 +242,9 @@ final class AudioPlayer: ObservableObject {
         var shuffle: Bool
         var baseOrder: [Track]
         var time: Double
-        // Optional so queues saved before it was added still load.
+        // Optional so queues saved before they were added still load.
         var source: String?
+        var sourceName: String?
     }
 
     private static let queueStateURL: URL = {
@@ -210,7 +272,7 @@ final class AudioPlayer: ObservableObject {
             return
         }
         let snap = QueueSnapshot(queue: queue, index: index, shuffle: shuffle, baseOrder: baseOrder, time: time,
-                                 source: source.token)
+                                 source: source.token, sourceName: sourceName)
         guard let data = try? JSONEncoder().encode(snap) else { return }
         try? data.write(to: Self.queueStateURL, options: .atomic)
     }
@@ -225,6 +287,7 @@ final class AudioPlayer: ObservableObject {
         baseOrder = snap.baseOrder
         // Without this, plays after a restart were credited to no source and counted as plain tracks.
         source = PlaySource(token: snap.source ?? "")
+        sourceName = snap.sourceName ?? Self.defaultName(source, in: snap.queue)
         current = snap.queue[snap.index]
         total = Double(snap.queue[snap.index].duration)
     }
@@ -242,7 +305,7 @@ final class AudioPlayer: ObservableObject {
     }
 
     private func handleInterruption(_ notification: Notification) {
-        guard let info = notification.userInfo,
+        guard !isController, let info = notification.userInfo,
               let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
 
@@ -274,53 +337,53 @@ final class AudioPlayer: ObservableObject {
         }
     }
 
-    func play(_ track: Track, from list: [Track]? = nil, source: PlaySource = .none) {
-        log()
+    func play(_ track: Track, from list: [Track]? = nil, source: PlaySource, name: String? = nil) {
+        if !isController { log() }
         // A new list without a context isn't credited to the one playing before.
-        if source != .none || list != nil { self.source = source }
+        if source != .none || list != nil {
+            self.source = source
+            sourceName = name ?? Self.defaultName(source, in: list ?? [track])
+        }
         if let list {
             baseOrder = list
-            if shuffle {
-                queue = [track] + SmartShuffle.shuffle(list.filter { $0 != track })
-                index = 0
-            } else {
-                queue = list
-                index = list.firstIndex(of: track) ?? 0
-            }
+            shuffle = false
+            queue = list
+            index = list.firstIndex(of: track) ?? 0
+        } else if isController {
+            baseOrder = [track]
+            shuffle = false
+            queue = [track]
+            index = 0
         }
+        if isController { return rc.queueReplaced() }
         current = track
         load(track)
+        if list != nil { rc.queueReplaced() }
     }
 
-    func playAll(_ tracks: [Track], shuffled: Bool = false, source: PlaySource = .none) {
+    func playAll(_ tracks: [Track], shuffled: Bool = false, source: PlaySource, name: String? = nil) {
         guard !tracks.isEmpty else { return }
-        log()
+        if !isController { log() }
         self.source = source
+        sourceName = name ?? Self.defaultName(source, in: tracks)
         baseOrder = tracks
         shuffle = shuffled
         queue = shuffled ? SmartShuffle.shuffle(tracks) : tracks
         index = 0
+        if isController { return rc.queueReplaced() }
         current = queue[0]
         load(queue[0])
+        rc.queueReplaced()
     }
 
     static let queueAnim: Animation = .spring(response: 0.35, dampingFraction: 0.85)
 
     func addLast(_ track: Track) {
-        withAnimation(Self.queueAnim) { queue.append(track) }
-        if current == nil {
-            index = 0
-            current = track
-            load(track)
-        }
+        addLast([track])
     }
 
     func addNext(_ track: Track) {
-        if queue.isEmpty {
-            addLast(track)
-        } else {
-            withAnimation(Self.queueAnim) { queue.insert(track, at: index + 1) }
-        }
+        addNext([track])
     }
 
     func addNext(_ tracks: [Track]) {
@@ -329,6 +392,7 @@ final class AudioPlayer: ObservableObject {
             addLast(tracks)
         } else {
             withAnimation(Self.queueAnim) { queue.insert(contentsOf: tracks, at: index + 1) }
+            rc.inserted(at: index + 1, count: tracks.count)
         }
     }
 
@@ -336,7 +400,8 @@ final class AudioPlayer: ObservableObject {
         guard !tracks.isEmpty else { return }
         let start = queue.count
         withAnimation(Self.queueAnim) { queue.append(contentsOf: tracks) }
-        if current == nil {
+        rc.inserted(at: start, count: tracks.count)
+        if current == nil, !isController {
             index = start
             current = queue[start]
             load(queue[start])
@@ -347,10 +412,17 @@ final class AudioPlayer: ObservableObject {
     // after playback began) without restarting playback. Ignored once that track is no longer playing.
     func expandQueue(around track: Track, with full: [Track]) {
         guard queue.indices.contains(index), queue[index] == track, current == track else { return }
+        if isController {
+            // shortcut: the rest of the list is appended in list order, not positioned around the track.
+            let queued = Set(queue.map(\.trackhash))
+            addLast(full.filter { !queued.contains($0.trackhash) })
+            return
+        }
         let expanded = Self.expandedQueue(queue: queue, index: index, full: full, shuffled: shuffle)
         baseOrder = full
         withAnimation(Self.queueAnim) { queue = expanded.queue }
         index = expanded.index
+        rc.queueReplaced()
     }
 
     // The queue around the playing track once its full list is known. Tracks queued while the list
@@ -377,6 +449,7 @@ final class AudioPlayer: ObservableObject {
 
     func jump(to i: Int) {
         guard queue.indices.contains(i) else { return }
+        if isController { rc.jump(to: i); return }
         log()
         index = i
         current = queue[i]
@@ -384,39 +457,49 @@ final class AudioPlayer: ObservableObject {
     }
 
     func toggleShuffle() {
+        let old = queue
         shuffle.toggle()
         UISelectionFeedbackGenerator().selectionChanged()
-        applyShuffleToUpcoming()
-        if shuffle { fillUpcoming(to: 10) }
-    }
-
-    func fillUpcoming(to count: Int) {
-        let missing = count - (queue.count - index - 1)
-        guard missing > 0, !autoplayLoading else { return }
-        appendLibraryTracks(missing)
-    }
-
-    private func applyShuffleToUpcoming() {
-        guard !queue.isEmpty, queue.indices.contains(index) else { return }
-        let head = Array(queue[0...index])
-        let playedHashes = Set(head.map { $0.trackhash })
-        let upcoming = Array(queue[(index + 1)...])
-        if shuffle {
-            queue = head + SmartShuffle.shuffle(upcoming)
-        } else {
-            let baseSet = Set(baseOrder.map { $0.trackhash })
-            let restored = baseOrder.filter { !playedHashes.contains($0.trackhash) }
-            let extras = upcoming.filter { !baseSet.contains($0.trackhash) }
-            queue = head + restored + extras
+        if isController, !shuffle { return rc.unshuffle() }
+        if queue.indices.contains(index) {
+            let toggled = Self.toggledShuffle(queue: queue, index: index, base: baseOrder, on: shuffle)
+            queue = toggled.queue
+            index = toggled.index
         }
+        rc.reordered(from: old)
+    }
+
+    // The queue after shuffle is switched. On: the playing track first, every other track shuffled behind
+    // it. Off: the order from before the shuffle, with tracks queued since at the end.
+    nonisolated static func toggledShuffle(queue: [Track], index: Int, base: [Track], on: Bool)
+        -> (queue: [Track], index: Int) {
+        if on {
+            var rest = queue
+            let current = rest.remove(at: index)
+            return ([current] + SmartShuffle.shuffle(rest), 0)
+        }
+        // queue positions by trackhash, so a track queued twice is restored twice and a removed one not at all
+        var pool = [String: [Int]]()
+        for (i, t) in queue.enumerated() { pool[t.trackhash, default: []].append(i) }
+        var order: [Int] = []
+        for t in base {
+            guard let i = pool[t.trackhash]?.first else { continue }
+            pool[t.trackhash]?.removeFirst()
+            order.append(i)
+        }
+        let placed = Set(order)
+        order += queue.indices.filter { !placed.contains($0) }
+        return (order.map { queue[$0] }, order.firstIndex(of: index) ?? 0)
     }
 
     private func reshuffleForNewRound() {
-        guard shuffle, queue.count > 2 else { return }
+        guard shuffle, !isController, queue.count > 2 else { return }
+        let old = queue
         let last = queue[index]
         var next = SmartShuffle.shuffle(queue)
         if next.first == last, let i = next.indices.dropFirst().randomElement() { next.swapAt(0, i) }
         queue = next
+        rc.reordered(from: old)
     }
 
     func cycleLoop() {
@@ -426,23 +509,11 @@ final class AudioPlayer: ObservableObject {
         case .one: loop = .off
         }
         UISelectionFeedbackGenerator().selectionChanged()
-    }
-
-    func appendToQueue(_ tracks: [Track]) {
-        guard !tracks.isEmpty else { return }
-        withAnimation(Self.queueAnim) { queue.append(contentsOf: tracks) }
-    }
-
-    func enqueueInterleaved(_ tracks: [Track]) {
-        guard !tracks.isEmpty else { return }
-        for t in tracks {
-            let lower = min(index + 1, queue.count)
-            let pos = lower <= queue.count ? Int.random(in: lower...queue.count) : queue.count
-            queue.insert(t, at: pos)
-        }
+        rc.repeatChanged()
     }
 
     func next() {
+        if isController { rc.command("next"); return }
         guard !queue.isEmpty else { return }
         if let prep = prepared, !isCrossfading, prep.item.status != .failed,
            Self.isNextUp(prep.track, queue: queue, index: index, loop: loop) {
@@ -472,6 +543,7 @@ final class AudioPlayer: ObservableObject {
     }
 
     func prev() {
+        if isController { rc.command("prev"); return }
         if time > 3 { seek(0); return }
         guard !queue.isEmpty else { return }
         index = index > 0 ? index - 1 : (loop == .all ? queue.count - 1 : 0)
@@ -480,8 +552,13 @@ final class AudioPlayer: ObservableObject {
     }
 
     func toggle() {
+        guard !handingOff, !switchingTarget else { return }
+        if isController { rc.command("toggle"); return }
         guard player != nil else {
-            if let t = current { load(t); return }
+            if let t = current {
+                if rc.subscribed { remoteLoad(index, at: time, play: true) } else { load(t) }
+                return
+            }
             return
         }
         if playing {
@@ -545,6 +622,12 @@ final class AudioPlayer: ObservableObject {
     }
 
     func seek(_ t: Double) {
+        if isController {
+            rc.command("seek", ["position_ms": Int(max(0, t) * 1000)])
+            time = t
+            return
+        }
+        defer { if rc.subscribed { rc.playheadChanged() } }
         let tol = CMTime(seconds: 0.2, preferredTimescale: 1000)
         // Until the seek lands, the player keeps reporting the old position; passing those on made
         // the lyrics jump back and forth after tapping a line.
@@ -571,6 +654,7 @@ final class AudioPlayer: ObservableObject {
 
     func smoothTime(at date: Date = Date()) -> Double {
         guard playing else { return time }
+        if isController { return rc.position() }
         guard let p = player, p.timeControlStatus == .playing else { return timeAnchor }
         let dt = min(max(0, date.timeIntervalSince(timeAnchorDate)), 0.5) * Double(p.rate)
         let t = timeAnchor + dt
@@ -588,56 +672,21 @@ final class AudioPlayer: ObservableObject {
         return abs(hash.hashValue)
     }
 
-    func extendForAutoplayIfNeeded() {
-        guard autoplay, loop == .off, !autoplayLoading, !queue.isEmpty,
-              index >= queue.count - 3 else { return }
-        appendLibraryTracks(15)
-    }
-
-    private func appendLibraryTracks(_ count: Int) {
-        guard !autoplayLoading else { return }
-        autoplayLoading = true
-        let recent = queue.suffix(8)
-        let recentArtists = Set(recent.map { $0.artist.lowercased() })
-        let inQueue = Set(queue.map(\.trackhash))
-        Task { @MainActor in
-            defer { self.autoplayLoading = false }
-            var library = (try? await API.shared.topTracks("alltime", limit: 500)) ?? []
-            if let albums = try? await API.shared.albums(limit: 500).items, !albums.isEmpty {
-                await withTaskGroup(of: [Track].self) { group in
-                    for a in albums.shuffled().prefix(12) {
-                        group.addTask { (try? await API.shared.albumTracks(a.albumhash)) ?? [] }
-                    }
-                    for await tracks in group { library += tracks }
-                }
-            }
-            var seen = Set<String>()
-            library = library.filter { seen.insert($0.trackhash).inserted }
-            guard !library.isEmpty else { return }
-            let fresh = library.filter { !inQueue.contains($0.trackhash) }
-            let sameArtist = fresh.filter { recentArtists.contains($0.artist.lowercased()) }
-            let others = fresh.filter { !recentArtists.contains($0.artist.lowercased()) }
-            var pick = Array(sameArtist.shuffled().prefix(max(1, count / 3)))
-            pick += others.shuffled().prefix(count - pick.count)
-            guard !pick.isEmpty else { return }
-            self.appendToQueue(SmartShuffle.shuffle(pick))
-            print("∞ \(pick.count) Songs aus der Bibliothek angehängt")
-        }
-    }
-
-    private func load(_ track: Track) {
-        extendForAutoplayIfNeeded()
+    private func load(_ track: Track, start: (time: Double, play: Bool)? = nil) {
+        pendingStart = start
+        handingOff = start != nil
         if !isCrossfading {
             discardPrepared()
             fadeTimer?.invalidate(); fadeTimer = nil
+            fadingLoader = nil
         }
         log()
         lastActivitySecond = -1
         seekTarget = nil
 
-        time = 0
+        time = start?.time ?? 0
         total = 0
-        timeAnchor = 0
+        timeAnchor = time
         timeAnchorDate = Date()
 
         if let o = obs { player?.removeTimeObserver(o); obs = nil }
@@ -645,13 +694,83 @@ final class AudioPlayer: ObservableObject {
         if !isCrossfading { player?.pause() }
 
         NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
+        if rc.subscribed { rc.playheadChanged() }
 
         Task { [weak self] in
             await self?.startPlayback(track)
         }
     }
 
+    func remoteLoad(_ i: Int, at seconds: Double, play: Bool) {
+        guard queue.indices.contains(i) else { return }
+        log()
+        index = i
+        current = queue[i]
+        load(queue[i], start: (seconds, play))
+    }
+
+    private func startPlayer() {
+        let start = pendingStart ?? (0, true)
+        playing = start.play
+        resetClock(to: start.time)
+        if pendingStart == nil, start.play {
+            try? AVAudioSession.sharedInstance().setActive(true)
+            player?.play()
+        }
+    }
+
+    /// Seeks to a handed-off position, then plays.
+    private func startAt(_ start: (time: Double, play: Bool)) {
+        resetClock(to: start.time)
+        let p = player
+        let tol = CMTime(seconds: 0.2, preferredTimescale: 1000)
+        p?.seek(to: CMTime(seconds: start.time, preferredTimescale: 1000), toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.player === p else { return }
+                self.handingOff = false
+                if start.play {
+                    try? AVAudioSession.sharedInstance().setActive(true)
+                    p?.play()
+                }
+                if self.rc.subscribed { self.rc.playheadChanged() }
+            }
+        }
+    }
+
+    func setController(_ on: Bool) {
+        isController = on
+        setRemoteCommands(!on)
+        guard on else {
+            updateNowPlaying()
+            return
+        }
+        log()
+        discardPrepared()
+        fadeTimer?.invalidate(); fadeTimer = nil
+        isCrossfading = false
+        if let o = obs { player?.removeTimeObserver(o); obs = nil }
+        statusObs?.invalidate(); statusObs = nil
+        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
+        player?.pause()
+        player = nil
+        assetLoader = nil
+        fadingLoader = nil
+        pendingStart = nil
+        handingOff = false
+        streamCandidates = []
+        playing = false
+        nowPlayingInfo = [:]
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        Task { await ActivityManager.shared.end() }
+    }
+
+    func leaveRemote() {
+        baseOrder = queue
+        if isController { setController(false) }
+    }
+
     private func startPlayback(_ track: Track) async {
+        guard !isController else { return }
         let localURL = DownloadManager.shared.localURL(for: track)
         if FileManager.default.fileExists(atPath: localURL.path) {
             streamCandidates = []
@@ -660,32 +779,33 @@ final class AudioPlayer: ObservableObject {
             BeatTap.attach(to: item)
             observeFailure(of: item, track: track)
             player = AVPlayer(playerItem: item)
-            player?.volume = volume
+            player?.volume = isCrossfading ? 0 : gain
 
             NotificationCenter.default.addObserver(self, selector: #selector(ended), name: .AVPlayerItemDidPlayToEndTime, object: item)
             setupTimeObserver()
-            let startAt = resumeAt ?? 0
+            let startAt = resumeAt
             resumeAt = nil
-            if startAt > 0 { player?.seek(to: CMTime(seconds: startAt, preferredTimescale: 1000)) }
-            player?.play()
-            playing = true
+            startPlayer()
+            // Picking up where a song broke off (the stream failed mid-song): back to that spot.
+            if let startAt, startAt > 0, pendingStart == nil {
+                player?.seek(to: CMTime(seconds: startAt, preferredTimescale: 1000))
+                resetClock(to: startAt)
+            }
             logger.info("✅ Playing offline: \(track.title)")
             beginSession(for: track)
             total = Double(track.duration)
-            resetClock(to: startAt)
             lastActivitySecond = -1
             updateNowPlaying()
             updateArtwork(track)
             setupCrossfadeObserver()
-            automixDidStart(track)
             await ActivityManager.shared.start(track: track, accentHex: "#FF375F")
             return
         }
 
         let headers = authHeaders()
-        let p = streamParams
-        let candidates = API.shared.streamURLs(track.trackhash, filepath: track.filepath, container: p.container, quality: p.quality)
-        Log.info("play", "▶︎ \(track.title) — quality=\(audioQuality.rawValue) (\(p.container)/\(p.quality)), \(candidates.count) candidates, auth=\(headers["Authorization"] != nil ? "yes" : "NO")")
+        let bitrate = streamBitrate(for: track)
+        let candidates = API.shared.streamURLs(track.trackhash, filepath: track.filepath, bitrate: bitrate)
+        Log.info("play", "▶︎ \(track.title) — quality=\(audioQuality.rawValue) (\(bitrate.map { "\($0) kbps" } ?? "original")), \(candidates.count) candidates, auth=\(headers["Authorization"] != nil ? "yes" : "NO")")
         logger.info("Trying \(candidates.count) stream candidates for \(track.trackhash, privacy: .public)")
         for (i, url) in candidates.enumerated() {
             Log.debug("play", "cand[\(i+1)] \(url.absoluteString)")
@@ -708,6 +828,7 @@ final class AudioPlayer: ObservableObject {
     private var streamHeaders: [String: String] = [:]
 
     private func playCurrentCandidate(for track: Track) {
+        guard !isController else { return }
         guard streamCandidateIndex < streamCandidates.count else {
             Log.error("play", "❌ All \(self.streamCandidates.count) candidates failed for \(track.title) — skipping")
             logger.error("❌ All \(self.streamCandidates.count) candidates failed for \(track.title, privacy: .public) — skipping")
@@ -721,16 +842,19 @@ final class AudioPlayer: ObservableObject {
         var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
         comps?.scheme = "swingstream"
         let assetURL = comps?.url ?? url
-        let asset = AVURLAsset(url: assetURL)
-        let ext = (track.filepath as NSString).pathExtension
-        let loader = AuthStreamLoader(realURL: url, headers: streamHeaders, fileExtension: ext)
+        let transcode = API.isTranscode(url)
+        let ext = transcode ? "mp3" : (track.filepath as NSString).pathExtension
+        // A VBR MP3 has no seek table, so a mid-track start lands seconds off without a full scan.
+        let precise = (pendingStart?.time ?? 0) > 0 && ext.lowercased() == "mp3"
+        let asset = AVURLAsset(url: assetURL, options: precise ? [AVURLAssetPreferPreciseDurationAndTimingKey: true] : nil)
+        let loader = AuthStreamLoader(realURL: url, headers: streamHeaders, fileExtension: transcode ? nil : ext)
         asset.resourceLoader.setDelegate(loader, queue: AuthStreamLoader.queue)
         assetLoader = loader
         let item = AVPlayerItem(asset: asset)
         BeatTap.attach(to: item)
         observeFailure(of: item, track: track)
         player = AVPlayer(playerItem: item)
-        player?.volume = volume
+        player?.volume = isCrossfading ? 0 : gain
         player?.allowsExternalPlayback = false
 
         NotificationCenter.default.addObserver(self, selector: #selector(ended), name: .AVPlayerItemDidPlayToEndTime, object: item)
@@ -738,30 +862,28 @@ final class AudioPlayer: ObservableObject {
 
         let startAt = resumeAt
         resumeAt = nil
-        if let startAt {
+        if startAt == nil { midSongRetries = 0 }
+        startPlayer()
+        // Picking up where a song broke off (the stream failed mid-song): back to that spot.
+        if let startAt, pendingStart == nil {
             player?.seek(to: CMTime(seconds: startAt, preferredTimescale: 1000))
-        } else {
-            midSongRetries = 0
+            resetClock(to: startAt)
         }
-        player?.play()
-        playing = true
         Log.info("play", "→ trying candidate \(self.streamCandidateIndex + 1)/\(self.streamCandidates.count) via resource-loader")
         logger.info("▶️ Trying candidate \(self.streamCandidateIndex + 1)/\(self.streamCandidates.count) for \(track.title, privacy: .public)")
         beginSession(for: track)
         total = Double(track.duration)
-        resetClock(to: startAt ?? 0)
         lastActivitySecond = -1
         updateNowPlaying()
         updateArtwork(track)
         setupCrossfadeObserver()
-        automixDidStart(track)
         Task { await ActivityManager.shared.start(track: track, accentHex: "#FF375F") }
     }
 
     private func setupTimeObserver() {
         obs = player?.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.05, preferredTimescale: 600), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
-                guard let s = self else { return }
+                guard let s = self, !s.handingOff else { return }
                 let seconds = t.seconds
                 if let target = s.seekTarget {
                     // Old positions from before the seek are dropped; one near the target means it landed.
@@ -771,13 +893,14 @@ final class AudioPlayer: ObservableObject {
                 s.time = seconds
                 s.timeAnchor = seconds
                 s.timeAnchorDate = Date()
-                if let d = s.player?.currentItem?.duration.seconds, d.isFinite { s.total = d }
+                if let d = s.player?.currentItem?.duration.seconds, d.isFinite, d != s.total { s.total = d }
                 s.tickSession()
 
                 let sec = max(0, Int(seconds))
                 if sec != s.lastActivitySecond {
                     s.lastActivitySecond = sec
                     s.updateNowPlaying()
+                    if sec % 5 == 0 { s.rc.markPlayed() }
                     s.checkPreload()
                     s.checkCrossfade()
                     let playing = s.playing, progress = s.time, duration = s.total
@@ -802,6 +925,8 @@ final class AudioPlayer: ObservableObject {
                 let idx = s.streamCandidateIndex + 1
                 switch status {
                 case .readyToPlay:
+                    if let start = s.pendingStart { s.startAt(start) }
+                    s.pendingStart = nil
                     Log.info("play", "✅ Candidate \(idx) readyToPlay — \(track.title)")
                 case .failed where s.time > 2 && s.midSongRetries < 3:
                     // The connection dropped mid-song (common after the app was in the background):
@@ -829,18 +954,18 @@ final class AudioPlayer: ObservableObject {
     // Plays the preloaded next track straight away, without the gap of loading it from scratch.
     private func handOver(to prep: Prepared) {
         fadeTimer?.invalidate(); fadeTimer = nil
+        fadingLoader = nil
         if let o = obs { player?.removeTimeObserver(o); obs = nil }
         NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
         player?.pause()
         index += 1
         current = queue[index]
-        extendForAutoplayIfNeeded()
-        prep.player.volume = volume
-        adopt(prep, rate: 1)
+        prep.player.volume = gain
+        adopt(prep)
     }
 
     // Makes a prepared player the current one and starts it.
-    private func adopt(_ prep: Prepared, rate: Float) {
+    private func adopt(_ prep: Prepared) {
         prep.statusObs?.invalidate()
         prepared = nil
         player = prep.player
@@ -851,7 +976,7 @@ final class AudioPlayer: ObservableObject {
         observeFailure(of: prep.item, track: prep.track)
         NotificationCenter.default.addObserver(self, selector: #selector(ended), name: .AVPlayerItemDidPlayToEndTime, object: prep.item)
         setupTimeObserver()
-        prep.player.playImmediately(atRate: rate)
+        prep.player.playImmediately(atRate: 1)
         resetClock(to: prep.player.currentTime().seconds)
         playing = true
         beginSession(for: prep.track)
@@ -860,7 +985,6 @@ final class AudioPlayer: ObservableObject {
         updateNowPlaying()
         updateArtwork(prep.track)
         setupCrossfadeObserver()
-        automixDidStart(prep.track)
         Task { await ActivityManager.shared.start(track: prep.track, accentHex: "#FF375F") }
     }
 
@@ -897,13 +1021,6 @@ final class AudioPlayer: ObservableObject {
 
     private var fadeTimer: Timer?
 
-    private func automixDidStart(_ track: Track) {
-        guard crossfadeDuration > 0 else { return }
-        AutoMixStore.shared.load(track.trackhash)
-        let upcoming = queue.dropFirst(index + 1).prefix(4).map(\.trackhash)
-        AutoMixStore.shared.prepare(Array(upcoming))
-    }
-
     private var upcomingTrack: Track? {
         index + 1 < queue.count ? queue[index + 1] : nil
     }
@@ -918,14 +1035,12 @@ final class AudioPlayer: ObservableObject {
 
     private func checkCrossfade() {
         guard crossfadeDuration > 0, !isCrossfading, playing, loop != .one,
-              let cur = current, total > 20 else { return }
-        let info = AutoMixStore.shared.info(for: cur.trackhash)
-        let fade = info.map { min($0.mixDuration, 20) } ?? crossfadeDuration
-        let outPoint = info.map { min($0.mixOut, total - 1) } ?? (total - crossfadeDuration)
+              current != nil, total > 20 else { return }
+        let outPoint = total - crossfadeDuration
 
         if prepared == nil, time >= outPoint - 12, time < outPoint { prepareNext() }
         if time >= outPoint, total - time > 0.5 {
-            beginCrossfade(fade: fade)
+            beginCrossfade(fade: crossfadeDuration)
         }
     }
 
@@ -934,13 +1049,13 @@ final class AudioPlayer: ObservableObject {
         if FileManager.default.fileExists(atPath: localURL.path) {
             return (AVPlayerItem(url: localURL), nil, [])
         }
-        let p = streamParams
-        let candidates = API.shared.streamURLs(track.trackhash, filepath: track.filepath, container: p.container, quality: p.quality)
+        let candidates = API.shared.streamURLs(track.trackhash, filepath: track.filepath, bitrate: streamBitrate(for: track))
         guard let url = candidates.first else { return nil }
         var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
         comps?.scheme = "swingstream"
         let asset = AVURLAsset(url: comps?.url ?? url)
-        let loader = AuthStreamLoader(realURL: url, headers: authHeaders(), fileExtension: (track.filepath as NSString).pathExtension)
+        let loader = AuthStreamLoader(realURL: url, headers: authHeaders(),
+                                      fileExtension: API.isTranscode(url) ? nil : (track.filepath as NSString).pathExtension)
         asset.resourceLoader.setDelegate(loader, queue: AuthStreamLoader.queue)
         return (AVPlayerItem(asset: asset), loader, candidates)
     }
@@ -952,9 +1067,6 @@ final class AudioPlayer: ObservableObject {
         let p = AVPlayer(playerItem: item)
         p.volume = 0
         p.allowsExternalPlayback = false
-        if crossfadeDuration > 0, let cue = AutoMixStore.shared.info(for: next.trackhash)?.cueIn, cue > 0.05 {
-            p.seek(to: CMTime(seconds: cue, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-        }
         // Fill the audio buffers once the item can play, so starting it is instant. Prerolling earlier throws.
         let statusObs = p.observe(\.status, options: [.new]) { player, _ in
             guard player.status == .readyToPlay else { return }
@@ -977,7 +1089,7 @@ final class AudioPlayer: ObservableObject {
         isCrossfading = true
 
         let oldPlayer = player
-        let oldInfo = current.flatMap { AutoMixStore.shared.info(for: $0.trackhash) }
+        fadingLoader = assetLoader
         if let item = oldPlayer?.currentItem {
             NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: item)
         }
@@ -991,45 +1103,38 @@ final class AudioPlayer: ObservableObject {
         let next = queue[index]
         current = next
 
-        let newInfo = AutoMixStore.shared.info(for: next.trackhash)
-        let startRate: Float = (oldInfo.flatMap { newInfo?.rateToMatch($0) }) ?? 1
-
         if let prep = prepared, prep.track == next, prep.item.status != .failed {
             prep.player.volume = 0
-            adopt(prep, rate: startRate)
-            runFade(from: oldPlayer, to: prep.player, duration: fade, startRate: startRate)
+            adopt(prep)
+            runFade(from: oldPlayer, to: prep.player, duration: fade)
         } else {
             discardPrepared()
             Task { [weak self] in
                 guard let self else { return }
                 await self.startPlayback(next)
                 self.player?.volume = 0
-                self.runFade(from: oldPlayer, to: self.player, duration: fade, startRate: 1)
+                self.runFade(from: oldPlayer, to: self.player, duration: fade)
             }
         }
     }
 
-    private func runFade(from old: AVPlayer?, to new: AVPlayer?, duration: Double, startRate: Float) {
+    private func runFade(from old: AVPlayer?, to new: AVPlayer?, duration: Double) {
         fadeTimer?.invalidate()
         fadingOut = old
         let start = CACurrentMediaTime()
         let d = max(0.5, duration)
-        fadeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self, weak old, weak new] timer in
+        fadeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self, weak new] timer in
             Task { @MainActor in
                 guard let self else { timer.invalidate(); return }
                 let x = min(1, (CACurrentMediaTime() - start) / d)
-                let v = self.volume
+                let v = self.gain
                 old?.volume = v * Float(cos(x * .pi / 2))
                 new?.volume = v * Float(sin(x * .pi / 2))
-                if startRate != 1, let n = new, n.rate > 0 {
-                    let e = x * x * (3 - 2 * x)
-                    n.rate = startRate + (1 - startRate) * Float(e)
-                }
                 if x >= 1 {
                     timer.invalidate()
                     old?.pause()
+                    self.fadingLoader = nil
                     new?.volume = v
-                    if let n = new, n.rate > 0 { n.rate = 1 }
                     self.isCrossfading = false
                 }
             }
@@ -1086,8 +1191,14 @@ final class AudioPlayer: ObservableObject {
         }
     }
 
-    private func remote() {
+    private func setRemoteCommands(_ enabled: Bool) {
         let c = MPRemoteCommandCenter.shared()
+        for command in [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.nextTrackCommand,
+                        c.previousTrackCommand, c.changePlaybackPositionCommand] {
+            command.removeTarget(nil)
+            command.isEnabled = enabled
+        }
+        guard enabled else { return }
         // Play and pause are explicit: toggling on both left the lock screen doing the opposite
         // whenever `playing` was out of step with the player, e.g. after a stall in the background.
         c.playCommand.addTarget { [weak self] _ in Task { @MainActor in self?.resume() }; return .success }
@@ -1106,11 +1217,11 @@ final class AudioPlayer: ObservableObject {
             lastWidgetCommandAt = d.double(forKey: "widget.commandAt")
         }
 
-        widgetCommandPoll = Timer.publish(every: 0.5, on: .main, in: .common)
-            .autoconnect()
-            .sink { [weak self] _ in
-                self?.consumeWidgetCommandIfNeeded()
-            }
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), nil,
+            { _, _, _, _, _ in Task { @MainActor in AudioPlayer.shared.consumeWidgetCommandIfNeeded() } },
+            WidgetPlaybackBridge.notification as CFString, nil, .deliverImmediately
+        )
     }
 
     private func consumeWidgetCommandIfNeeded() {
@@ -1142,7 +1253,7 @@ final class AudioPlayer: ObservableObject {
     }
 
     private func updateNowPlayingTraced() {
-        guard let t = current else { return }
+        guard !isController, let t = current else { return }
         var info = nowPlayingInfo
         info[MPMediaItemPropertyTitle] = t.title
         info[MPMediaItemPropertyArtist] = t.allArtists
@@ -1158,7 +1269,7 @@ final class AudioPlayer: ObservableObject {
         // The last song's moving cover must not stay on the lock screen.
         nowPlayingInfo[MPNowPlayingInfoProperty1x1AnimatedArtwork] = nil
         nowPlayingInfo[MPNowPlayingInfoProperty3x4AnimatedArtwork] = nil
-        guard !track.image.isEmpty else { return }
+        guard !isController, !track.image.isEmpty else { return }
 
         let sizes = ["original", "large", "medium", "small", ""]
         var seen = Set<String>()
@@ -1193,41 +1304,13 @@ final class AudioPlayer: ObservableObject {
     }
 }
 
-// Temporary health log while looking into the app getting sluggish over time: every 20 seconds,
-// memory, heat, how many lyrics views and audio taps are alive and how often the lyrics redraw.
-@MainActor
-enum Diag {
-    nonisolated(unsafe) static var amllViews = 0
-    static var amllTicks = 0
-    private static var timer: Timer?
-
-    static func start() {
-        guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { _ in
-            MainActor.assumeIsolated {
-                var info = task_vm_info_data_t()
-                var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
-                let kr = withUnsafeMutablePointer(to: &info) {
-                    $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
-                }
-                let mb = kr == KERN_SUCCESS ? Int(info.phys_footprint / 1_048_576) : -1
-                let heat = ["normal", "warm", "heiß", "kritisch"][ProcessInfo.processInfo.thermalState.rawValue]
-                print("🩺 \(mb) MB, Wärme \(heat), Lyrics-Views \(amllViews), Lyrics-Frames/s \(amllTicks / 20), Audio-Taps \(BeatTap.live), Stromsparen \(ProcessInfo.processInfo.isLowPowerModeEnabled)")
-                amllTicks = 0
-            }
-        }
-    }
-}
-
 extension AudioPlayer {
     // A moving version of the cover for the lock screen (iOS 26+), made on the phone once per album.
     fileprivate func addAnimatedArtwork(_ image: UIImage, for track: Track) async {
-        Diag.start()
         // The iPhone lock screen takes only the tall (3:4) kind, which fills the whole screen.
         let supported = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
         let tall = supported.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork)
         let key = tall ? MPNowPlayingInfoProperty3x4AnimatedArtwork : MPNowPlayingInfoProperty1x1AnimatedArtwork
-        print("🩺 Sperrbildschirm unterstützt: \(supported)")
         guard supported.contains(key) else { return }
         let id = track.albumhash.isEmpty ? track.trackhash : track.albumhash
         guard AnimatedCover.enabled else { return }
@@ -1242,7 +1325,6 @@ extension AudioPlayer {
         // The server makes it (motion_render.py on the Pi), or has Apple's own; while it is still
         // being made the cover stays still and the next play picks it up.
         let url = await AnimatedCover.serverVideo(albumhash: track.albumhash, square: !tall)
-        print("🩺 Bewegtes Cover: \(url?.lastPathComponent ?? "noch keins")")
         // A replaced video needs a new ID, or the lock screen keeps the old one.
         let version = url.flatMap { (try? $0.resourceValues(forKeys: [.fileSizeKey]))?.fileSize }.map { "-\($0)" } ?? ""
         guard let url, current?.trackhash == track.trackhash else { return }
@@ -1250,11 +1332,9 @@ extension AudioPlayer {
             artworkID: "cover3-\(tall ? "tall-" : "")\(id)\(version)",
             // The still must have the video's shape (3:4 on the iPhone): iOS turns down one that doesn't.
             previewImageRequestHandler: { size, done in
-                print("🩺 iOS will das Vorschaubild (\(Int(size.width))×\(Int(size.height)))")
                 done(AnimatedCover.still(image, size: size, tall: tall))
             },
             videoAssetFileURLRequestHandler: { size, done in
-                print("🩺 iOS will das bewegte Cover (\(Int(size.width))×\(Int(size.height)))")
                 done(url)
             })
         var info = nowPlayingInfo
