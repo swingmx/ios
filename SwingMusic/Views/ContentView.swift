@@ -95,6 +95,7 @@ struct ContentView: View {
         case .playlist(let p): p
         case .mix(let m): m
         case .collection(let c): c
+        case .work(let w): w
         }
         switch state.tab {
         case .home: state.homePath.append(value)
@@ -120,7 +121,7 @@ private struct MiniPlayerItem<Content: View>: View {
 
     var body: some View {
         content
-            .popupTitle(verbatim: currentTrack?.title ?? "", subtitle: currentTrack?.allArtists)
+            .popupTitle(verbatim: currentTrack?.name ?? "", subtitle: currentTrack?.artistText)
             .popupImage(barImage)
             .popupBarItems {
                 ToolbarItem(placement: .popupBar) {
@@ -164,9 +165,7 @@ private struct MiniPlayerItem<Content: View>: View {
 
     private func loadBarImage(_ t: Track?) async {
         guard let t, let url = API.shared.img(t.image, size: "small") else { barImage = nil; return }
-        var req = URLRequest(url: url)
-        if let tk = API.shared.token { req.setValue("Bearer \(tk)", forHTTPHeaderField: "Authorization") }
-        if let (data, _) = try? await Net.session.data(for: req), let ui = UIImage(data: data) {
+        if let data = await ImageDiskCache.fetch([url], token: API.shared.token), let ui = UIImage(data: data) {
             barImage = Image(uiImage: ui)
         }
     }

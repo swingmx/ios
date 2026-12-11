@@ -69,9 +69,7 @@ struct NowPlayingBackground: View {
 
     private func loadArtwork() async {
         guard let artworkURL else { artwork = nil; return }
-        var req = URLRequest(url: artworkURL)
-        if let tk = API.shared.token { req.setValue("Bearer \(tk)", forHTTPHeaderField: "Authorization") }
-        guard let (data, _) = try? await Net.session.data(for: req),
+        guard let data = await ImageDiskCache.fetch([artworkURL], token: API.shared.token),
               let img = UIImage(data: data) else { return }
         artwork = img
     }

@@ -295,6 +295,10 @@ enum DebugCapture {
         case "home":
             state.showPlayer = false
         case "artist":
+            if let hash = UserDefaults.standard.string(forKey: "captureArtistHash") {
+                state.homePath.append(Artist(stub: hash, name: ""))
+                break
+            }
             if let name = UserDefaults.standard.string(forKey: "captureArtist"),
                let a = (try? await API.shared.search(name))?.artists?.first {
                 state.homePath.append(a)
@@ -311,6 +315,10 @@ enum DebugCapture {
                 break
             }
             if let album { state.homePath.append(album) }
+        case "work":
+            if let hash = UserDefaults.standard.string(forKey: "captureWork") {
+                state.homePath.append(WorkRoute(workhash: hash, albumhash: UserDefaults.standard.string(forKey: "captureWorkAlbum")))
+            }
         case "lyrics":
             let q = UserDefaults.standard.string(forKey: "captureSong") ?? "Boylife"
             let hits = (try? await API.shared.search(q))?.tracks ?? []
@@ -325,7 +333,10 @@ enum DebugCapture {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             NotificationCenter.default.post(name: .init("debugOpenLyrics"), object: nil)
         case "queue":
-            let hits = (try? await API.shared.search("a"))?.tracks ?? []
+            var hits = (try? await API.shared.search("a"))?.tracks ?? []
+            if let album = UserDefaults.standard.string(forKey: "captureQueueAlbum") {
+                hits = (try? await API.shared.albumTracks(album)) ?? hits
+            }
             if let first = hits.first {
                 state.player.play(first, from: hits, source: .search("a"))
                 try? await Task.sleep(nanoseconds: 1_500_000_000)

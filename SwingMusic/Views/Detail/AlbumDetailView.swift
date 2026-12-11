@@ -14,6 +14,7 @@ struct AlbumDetailView: View {
     private var hash: String { album.albumhash }
     private var info: Album { detail?.info ?? album }
     private var tracks: [Track] { detail?.tracks ?? [] }
+    private var works: [ClassicalWork] { detail?.works ?? [] }
 
     var body: some View {
         let _ = Self._printChanges()
@@ -21,13 +22,17 @@ struct AlbumDetailView: View {
             VStack(spacing: 0) {
                 header
                 if let d = detail {
-                    trackList(d)
+                    if works.isEmpty { trackList(d) } else { workList(works, tracks: sortedTracks(d.tracks)) }
                     DetailFooter(
                         date: d.info.date.map { Date(timeIntervalSince1970: TimeInterval($0)).formatted(date: .long, time: .omitted) },
                         songCount: d.tracks.count,
                         totalSeconds: d.info.duration ?? d.tracks.reduce(0) { $0 + $1.duration },
-                        copyright: d.info.copyright
+                        copyright: d.copyright ?? d.info.copyright
                     )
+                    if let performers = d.performers, !performers.isEmpty {
+                        PerformersRow(performers: performers)
+                            .padding(.top, 28)
+                    }
                     // Below the tracks in the web client's order. None of it is kept offline.
                     if !isOfflineCopy {
                         if let others = d.otherVersions, !others.isEmpty {
@@ -107,31 +112,20 @@ struct AlbumDetailView: View {
                     .font(.title2.bold())
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
-                    .explicitBadge(tracks.contains { $0.isExplicit })
-                Button {
-                    let a = info.albumartists?.first
-                    state.navigationTarget = .artist(Artist(stub: a?.artisthash ?? info.artisthash, name: a?.name ?? info.artist))
-                } label: {
-                    Text(info.artist)
-                        .font(.title3)
-                        .foregroundStyle(Color.appAccent)
-                }
-                .buttonStyle(.plain)
-                // "GENRE · YEAR · DELUXE", the editions as tags after the year.
-                HStack(spacing: 5) {
-                    let subtitle = Self.subtitle(info, tracks: tracks)
-                    let hasVersions = !AlbumVersions.shown(info).isEmpty
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
+                yearLine
+                // The editions and the explicit mark, which a classical album doesn't show.
+                let hasVersions = !AlbumVersions.shown(info).isEmpty
+                let explicit = tracks.contains { $0.isExplicit }
+                if works.isEmpty && (hasVersions || explicit) {
+                    HStack(spacing: 6) {
+                        if hasVersions { AlbumVersionTags(album: info) }
+                        if explicit { ExplicitBadge() }
                     }
-                    if hasVersions {
-                        if !subtitle.isEmpty { Text("·") }
-                        AlbumVersionTags(album: info)
-                    }
+                    .font(.caption.weight(.semibold))
+                    .textCase(.uppercase)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 2)
                 }
-                .font(.caption.weight(.semibold))
-                .textCase(.uppercase)
-                .foregroundStyle(.secondary)
             }
 
             DetailPlayButtons(
@@ -152,10 +146,10 @@ struct AlbumDetailView: View {
         VStack(alignment: .leading, spacing: 12) {
             Group {
                 if let link {
-                    NavigationLink(value: link) { rowTitle(title, chevron: true) }
+                    NavigationLink(value: link) { DetailRowTitle(title: title, chevron: true) }
                         .buttonStyle(.plain)
                 } else {
-                    rowTitle(title, chevron: false)
+                    DetailRowTitle(title: title)
                 }
             }
             .padding(.horizontal, DetailLayout.inset)
@@ -173,32 +167,35 @@ struct AlbumDetailView: View {
         }
     }
 
-    private func rowTitle(_ title: String, chevron: Bool) -> some View {
-        HStack(spacing: 4) {
-            Text(title)
-                .font(.title2.bold())
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            if chevron {
-                Image(systemName: "chevron.right")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-        .contentShape(.rect)
-    }
-
     private var coverSize: CGFloat {
-        UIDevice.current.userInterfaceIdiom == .pad ? 320 : 270
+        UIDevice.current.userInterfaceIdiom == .pad ? 320 : 250
     }
 
-    // "GENRE · YEAR". The genre comes from the tracks, so before they load it is just the year.
-    nonisolated static func subtitle(_ album: Album, tracks: [Track]) -> String {
-        var parts: [String] = []
-        if let g = tracks.lazy.compactMap({ $0.genres?.first?.name }).first, !g.isEmpty { parts.append(g) }
-        if let dt = album.date { parts.append(Date(timeIntervalSince1970: TimeInterval(dt)).formatted(.dateTime.year())) }
-        return parts.joined(separator: " · ")
+    // "2017 · Yondani Butt, London Symphony Orchestra": the year, then the album artists, each opening
+    // its own screen.
+    private var yearLine: some View {
+        let artists = info.albumartists ?? []
+        var line = AttributedString(Self.year(info).map { artists.isEmpty ? $0 : "\($0) · " } ?? "")
+        for (i, a) in artists.enumerated() {
+            var name = AttributedString(i < artists.count - 1 ? "\(a.name), " : a.name)
+            name.link = URL(string: "artist:\(i)")
+            line += name
+        }
+        return Text(line)
+            .font(.title3)
+            .foregroundStyle(.secondary)
+            .tint(Color.appAccent)
+            .multilineTextAlignment(.center)
+            .environment(\.openURL, OpenURLAction { url in
+                if let i = Int(url.absoluteString.dropFirst("artist:".count)), artists.indices.contains(i) {
+                    state.navigationTarget = .artist(Artist(stub: artists[i].artisthash, name: artists[i].name))
+                }
+                return .handled
+            })
+    }
+
+    nonisolated static func year(_ album: Album) -> String? {
+        album.date.map { Date(timeIntervalSince1970: TimeInterval($0)).formatted(.dateTime.year()) }
     }
 
     // Track numbers as shown. The album endpoint fills missing tags with 1, so when numbers repeat
@@ -255,6 +252,95 @@ struct AlbumDetailView: View {
         .environment(\.trackListContext, .album(hash))
     }
 
+    // A classical album's tracks under the works they belong to. A work that is a single track is one
+    // row; any other is a header with its movements below.
+    private func workList(_ works: [ClassicalWork], tracks ordered: [Track]) -> some View {
+        // Worth naming on each work only when the album has more than one.
+        let showsComposer = Set(works.compactMap(\.composer)).count > 1
+        return VStack(spacing: 0) {
+            ForEach(Array(works.enumerated()), id: \.offset) { _, w in
+                let composer = showsComposer ? w.composer : nil
+                Divider().padding(.leading, DetailLayout.inset)
+                if w.movements.count == 1, let t = w.movements.first {
+                    TrackRow(track: t, active: state.isCurrentTrack(t), showArt: false,
+                             work: .init(composer: composer, title: Self.title(w.name, alias: w.nickname ?? w.subtitle), detail: Self.rowDetail(w), isWork: true,
+                                         route: w.workhash.map { WorkRoute(workhash: $0, albumhash: hash) })) {
+                        state.player.play(t, from: ordered, source: .album(hash))
+                    }
+                } else {
+                    workHeader(w, composer: composer)
+                    ForEach(w.movements) { t in
+                        TrackRow(track: t, active: state.isCurrentTrack(t), showArt: false,
+                                 work: .init(title: Text(t.movementTitle ?? t.title))) {
+                            state.player.play(t, from: ordered, source: .album(hash))
+                        }
+                    }
+                }
+            }
+        }
+        .environment(\.trackListContext, .album(hash))
+    }
+
+    private func workHeader(_ w: ClassicalWork, composer: String?) -> some View {
+        HStack(spacing: 12) {
+            // Opens the work's own screen, on this album's recording.
+            NavigationLink(value: WorkRoute(workhash: w.workhash ?? "", albumhash: hash)) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let composer { ComposerLine(name: composer) }
+                    Self.title(w.name, alias: w.nickname ?? w.subtitle)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+                    Text(Self.headerDetail(w))
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(w.workhash == nil)
+            Spacer(minLength: 8)
+            // The work alone, as the web client plays it.
+            Button { state.player.playAll(w.movements, source: .album(hash)) } label: {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.appAccent)
+                    .frame(width: 34, height: 34)
+                    .background(Color.appAccent.opacity(0.14), in: .circle)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Play work")
+        }
+        .padding(.horizontal, DetailLayout.inset)
+        .padding(.top, 12).padding(.bottom, 2)
+    }
+
+    // The work's name, then its nickname in quotes, or its subtitle when it has no nickname.
+    static func title(_ name: String, alias: String?) -> Text {
+        guard let alias, !alias.isEmpty else { return Text(name) }
+        return Text("\(name) \(Text("“\(alias)”").italic().fontDesign(.serif).fontWeight(.regular).foregroundStyle(.secondary))")
+    }
+
+    // Under a single-track work: "Minuet · Op. 13 No. 5 · arr. T. Frost for Orchestra".
+    nonisolated static func rowDetail(_ w: ClassicalWork) -> String? {
+        let parts = ([w.excerpt].compactMap { $0 } + catalogue(w) + [w.arrangement].compactMap { $0 }).filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    // Under a work with movements: "Op. 55 · 4 movements · 50 min".
+    nonisolated static func headerDetail(_ w: ClassicalWork) -> String {
+        let seconds = w.duration ?? w.movements.reduce(0) { $0 + $1.duration }
+        let minutes = Int((Double(seconds) / 60).rounded())
+        return (catalogue(w) + ["\(w.movements.count) movements", "\(minutes) min"]).joined(separator: " · ")
+    }
+
+    private nonisolated static func catalogue(_ w: ClassicalWork) -> [String] {
+        (w.catalogueIds ?? []).map(\.name)
+    }
+
     private func load() async {
         if let d = try? await API.shared.album(hash) {
             detail = d
@@ -280,11 +366,372 @@ struct AlbumDetailView: View {
     }
 
     private func loadBgImage(_ image: String) async {
-        guard let url = API.shared.img(image) else { return }
-        var req = URLRequest(url: url)
-        if let tk = API.shared.token { req.setValue("Bearer \(tk)", forHTTPHeaderField: "Authorization") }
-        guard let (data, _) = try? await Net.session.data(for: req),
-              let img = UIImage(data: data) else { return }
-        bgImage = img
+        if let img = await Self.artwork(image) { bgImage = img }
+    }
+
+    static func artwork(_ image: String) async -> UIImage? {
+        guard let url = API.shared.img(image) else { return nil }
+        return await ImageDiskCache.fetch([url], token: API.shared.token).flatMap { UIImage(data: $0) }
+    }
+}
+
+// A section's heading on an album or work screen.
+struct DetailRowTitle: View {
+    let title: String
+    var chevron = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.title2.bold())
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            if chevron {
+                Image(systemName: "chevron.right")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(.rect)
+    }
+}
+
+// A row of people as cards: performers of an album or work, a composer's interpreters, and so on.
+struct PerformersRow: View {
+    var title = "Performers"
+    let performers: [Performer]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            DetailRowTitle(title: title)
+                .padding(.horizontal, DetailLayout.inset)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 12) {
+                    ForEach(Array(Self.cards(performers).enumerated()), id: \.offset) { _, p in
+                        NavigationLink(value: Artist(stub: p.artisthash, name: p.name)) {
+                            HStack(spacing: 12) {
+                                PersonAvatar(name: p.name, image: Artist.imageFile(for: p.artisthash))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(p.name)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    let detail = Self.detail(p)
+                                    if !detail.isEmpty {
+                                        Text(detail)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(12)
+                            .frame(width: 250)
+                            .background(DetailCardFill.color, in: .rect(cornerRadius: 16))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, DetailLayout.inset)
+            }
+        }
+    }
+
+    // One card per role a person has, each naming that role alone; "performer" says nothing and is left out.
+    nonisolated static func cards(_ people: [Performer]) -> [Performer] {
+        people.flatMap { p -> [Performer] in
+            let roles = (p.roles ?? "").split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty && $0.lowercased() != "performer" }
+            var bare = p
+            bare.roles = nil
+            return roles.isEmpty ? [bare] : roles.map { role in
+                var card = p
+                card.roles = role.prefix(1).uppercased() + role.dropFirst()
+                return card
+            }
+        }
+    }
+
+    // "Conductor · 17 works", from whichever of the three the server sent.
+    nonisolated static func detail(_ p: Performer) -> String {
+        [p.roles, p.works.map { "\($0) \($0 == 1 ? "work" : "works")" },
+         p.albums.map { "\($0) \($0 == 1 ? "album" : "albums")" }]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+// shortcut: lives in this file because the Xcode project file is local-only here and a new file would
+// not reach it; move to WorkDetailView.swift when the project is next regenerated.
+// A work on one recording of it: its movements, what is known about it, and where else it is recorded.
+struct WorkDetailView: View {
+    let route: WorkRoute
+    @Environment(AppState.self) var state
+    @State private var work: WorkDetail?
+    @State private var loading = true
+    @State private var favorite = false
+    @State private var bgImage: UIImage?
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 0) {
+                if let w = work {
+                    header(w)
+                    if let rec = w.recording { movements(rec, of: w) }
+                    about(w)
+                    if let instruments = w.instruments, !instruments.isEmpty { instrumentChips(instruments) }
+                    if let rec = w.recording { recordingCard(rec) }
+                    if let others = w.otherRecordings, !others.isEmpty { otherRecordings(others) }
+                    if let performers = w.recording?.performers, !performers.isEmpty {
+                        PerformersRow(performers: performers).padding(.top, 28)
+                    }
+                } else if loading {
+                    ProgressView().tint(.secondary).frame(maxWidth: .infinity, minHeight: 400)
+                } else {
+                    Text("Couldn't load this work")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 400)
+                }
+                Color.clear.frame(height: 100)
+            }
+        }
+        .squeezeMiniPlayer(state)
+        .detailBackground(bgImage)
+        .detailScrollTitle(work?.name ?? "", after: 330)
+        .toolbar {
+            if let w = work {
+                ToolbarItem(placement: .topBarTrailing) {
+                    FavoriteButton(isFavorite: favorite) { Task { await setFavorite(w, !favorite) } }
+                }
+            }
+        }
+        .task {
+            guard work == nil else { return }
+            work = try? await API.shared.work(route)
+            favorite = work?.isFavorite ?? false
+            loading = false
+            if let image = work?.recording?.album.image { bgImage = await AlbumDetailView.artwork(image) }
+        }
+    }
+
+    // The favorite covers the work on every recording; the album is the one it opens on later.
+    private func setFavorite(_ w: WorkDetail, _ fav: Bool) async {
+        favorite = fav
+        do {
+            try await API.shared.toggleFavorite(hash: w.workhash, type: "work", add: fav,
+                                                albumhash: w.recording?.albumhash ?? route.albumhash)
+        } catch {
+            favorite = !fav
+        }
+    }
+
+    private func album(_ rec: WorkDetail.Recording) -> Album {
+        Album(stub: rec.albumhash, title: rec.album.title, image: rec.album.image ?? "", date: nil,
+              albumartists: rec.movements.first?.albumartists)
+    }
+
+    private func header(_ w: WorkDetail) -> some View {
+        let tracks = w.recording?.movements ?? []
+        let source = AudioPlayer.PlaySource.work(w.workhash)
+        return VStack(spacing: 16) {
+            if let rec = w.recording {
+                AlbumCover(album: album(rec), size: UIDevice.current.userInterfaceIdiom == .pad ? 320 : 250)
+                    .shadow(color: .black.opacity(0.6), radius: 30, y: 10)
+                    .padding(.top, 16)
+            }
+            VStack(spacing: 6) {
+                if let composer = w.composer {
+                    NavigationLink(value: Artist(stub: w.composerHash ?? "", name: composer)) {
+                        Text(composer)
+                            .font(.system(size: 12, weight: .semibold))
+                            .tracking(0.8)
+                            .textCase(.uppercase)
+                            .foregroundStyle(Color.appAccent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(w.composerHash == nil)
+                }
+                AlbumDetailView.title(w.name, alias: w.nickname ?? w.subtitle)
+                    .font(.title2.bold())
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                Text(Self.meta(w))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            DetailPlayButtons(
+                play: { state.player.playAll(tracks, source: source, name: w.name) },
+                shuffle: { tracks.forEach { AudioPlayer.shared.addLast($0) } },
+                second: ("Queue", "plus")
+            )
+            .disabled(tracks.isEmpty)
+            .padding(.top, 4).padding(.bottom, 8)
+        }
+        .padding(.horizontal, 20)
+    }
+
+    // "Op. 21 · 1799 · 4 movements · 27 min"; a work in one movement doesn't count them.
+    nonisolated static func meta(_ w: WorkDetail) -> String {
+        let tracks = w.recording?.movements ?? []
+        let seconds = w.duration ?? tracks.reduce(0) { $0 + $1.duration }
+        var parts = (w.catalogueIds ?? []).map(\.name)
+        if let year = w.yearComposed { parts.append(String(year)) }
+        if tracks.count > 1 { parts.append("\(tracks.count) movements") }
+        if seconds > 0 { parts.append("\(Int((Double(seconds) / 60).rounded())) min") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func movements(_ rec: WorkDetail.Recording, of w: WorkDetail) -> some View {
+        VStack(spacing: 0) {
+            ForEach(rec.movements) { t in
+                Divider().padding(.leading, DetailLayout.inset)
+                TrackRow(track: t, active: state.isCurrentTrack(t), showArt: false,
+                         work: .init(title: Text(t.movementName ?? t.movementTitle ?? t.title), numeral: t.movementNumber)) {
+                    state.player.play(t, from: rec.movements, source: .work(w.workhash), name: w.name)
+                }
+            }
+        }
+        .padding(.top, 14)
+    }
+
+    // What the server knows of the work, each line only when it does.
+    nonisolated static func facts(_ w: WorkDetail) -> [(String, String)] {
+        let catalogue = (w.catalogueIds ?? []).map(\.name).joined(separator: ", ")
+        return [
+            ("Key", w.key), ("Catalogue", catalogue), ("Composed", w.yearComposed.map { String($0) }),
+            ("Published", w.yearPublished.map { String($0) }), ("Dedication", w.dedication),
+            ("Instrumentation", w.instrumentation),
+        ].compactMap { k, v in v.flatMap { $0.isEmpty ? nil : (k, $0) } }
+    }
+
+    @ViewBuilder
+    private func about(_ w: WorkDetail) -> some View {
+        let facts = Self.facts(w)
+        if !facts.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                DetailRowTitle(title: "About this work").padding(.bottom, 8)
+                ForEach(facts, id: \.0) { key, value in
+                    Divider()
+                    HStack(alignment: .top, spacing: 16) {
+                        Text(key).foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Text(value).foregroundStyle(.primary).multilineTextAlignment(.trailing)
+                    }
+                    .font(.system(size: 15))
+                    .padding(.vertical, 12)
+                }
+            }
+            .padding(.horizontal, DetailLayout.inset)
+            .padding(.top, 28)
+        }
+    }
+
+    private func instrumentChips(_ instruments: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            DetailRowTitle(title: "Instruments")
+            ChipFlow {
+                ForEach(instruments, id: \.self) { name in
+                    Text(name)
+                        .font(.system(size: 14))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 13).padding(.vertical, 7)
+                        .background(DetailCardFill.color, in: .capsule)
+                }
+            }
+        }
+        .padding(.horizontal, DetailLayout.inset)
+        .padding(.top, 28)
+    }
+
+    // The album this recording is on: "2017 · London Symphony Orchestra", its first artist only.
+    private func recordingCard(_ rec: WorkDetail.Recording) -> some View {
+        let album = album(rec)
+        let line = [rec.album.year.map { String($0) }, album.albumartists?.first?.name].compactMap { $0 }
+        return VStack(alignment: .leading, spacing: 12) {
+            DetailRowTitle(title: "Recording")
+            NavigationLink(value: album) {
+                HStack(spacing: 14) {
+                    AlbumCover(album: album, size: 72)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(rec.album.title)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        if !line.isEmpty {
+                            Text(line.joined(separator: " · "))
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(12)
+                .background(DetailCardFill.color, in: .rect(cornerRadius: 16))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, DetailLayout.inset)
+        .padding(.top, 28)
+    }
+
+    private func otherRecordings(_ others: [WorkDetail.OtherRecording]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            DetailRowTitle(title: "Other recordings")
+                .padding(.horizontal, DetailLayout.inset)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(others, id: \.albumhash) { o in
+                        // The same work, on that album's recording.
+                        NavigationLink(value: WorkRoute(workhash: o.workhash, albumhash: o.albumhash)) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                AlbumCover(album: Album(stub: o.albumhash, title: o.album, image: o.image ?? "",
+                                                        date: nil, albumartists: nil), size: 150)
+                                CardCaption(title: o.album, subtitle: o.byline, titleLines: 2)
+                            }
+                            .frame(width: 150)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, DetailLayout.inset)
+            }
+        }
+        .padding(.top, 28)
+    }
+}
+
+// Chips in rows, wrapping to the next row when one is full.
+private struct ChipFlow: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        let last = place(subviews, in: width).last
+        return CGSize(width: proposal.width ?? 0, height: last.map { $0.y + $0.height } ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, place(subviews, in: bounds.width)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.x, y: bounds.minY + frame.y), proposal: .unspecified)
+        }
+    }
+
+    private func place(_ subviews: Subviews, in width: CGFloat) -> [(x: CGFloat, y: CGFloat, height: CGFloat)] {
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
+        return subviews.map { view in
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width { x = 0; y += rowHeight + spacing; rowHeight = 0 }
+            defer { x += size.width + spacing; rowHeight = max(rowHeight, size.height) }
+            return (x, y, size.height)
+        }
     }
 }

@@ -2,7 +2,7 @@ import SwiftUI
 
 struct WikipediaSummary: Equatable {
     let extract: String
-    let url: URL
+    let url: URL?
     let language: String
 }
 
@@ -81,34 +81,42 @@ enum WikipediaService {
 struct ArtistAboutSection: View {
     let artistName: String
     var hint: String?
+    // A composer's text comes with their page, so nothing is looked up.
+    var preset: WikipediaSummary? = nil
     @State private var summary: WikipediaSummary?
     @State private var expanded = false
 
     var body: some View {
         Group {
-            if let summary {
+            if let summary = preset ?? summary {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("About \(artistName)")
                         .font(.title2.bold())
                         .padding(.horizontal, DetailLayout.inset)
 
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(summary.extract)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary.opacity(0.85))
-                            .lineLimit(expanded ? nil : 4)
-                            .animation(.smooth(duration: 0.3), value: expanded)
+                        // One text per paragraph, so there is space between them; closed, only the first shows.
+                        let paragraphs = summary.extract.split(whereSeparator: \.isNewline).map(String.init)
+                        ForEach(Array((expanded ? paragraphs : Array(paragraphs.prefix(1))).enumerated()), id: \.offset) { _, text in
+                            Text(text)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary.opacity(0.85))
+                                .lineLimit(expanded ? nil : 4)
+                        }
+                        .animation(.smooth(duration: 0.3), value: expanded)
                         HStack {
                             Button(expanded ? "Less" : "More") {
                                 withAnimation(.smooth(duration: 0.3)) { expanded.toggle() }
                             }
                             .font(.subheadline.weight(.semibold))
                             Spacer()
-                            Link(destination: summary.url) {
-                                Label("Wikipedia", systemImage: "arrow.up.right")
-                                    .labelStyle(.titleAndIcon)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                            if let url = summary.url {
+                                Link(destination: url) {
+                                    Label("Wikipedia", systemImage: "arrow.up.right")
+                                        .labelStyle(.titleAndIcon)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
@@ -121,6 +129,7 @@ struct ArtistAboutSection: View {
             }
         }
         .task(id: artistName) {
+            if preset != nil { return }
             let s = await WikipediaService.summary(for: artistName, hint: hint)
             withAnimation(.smooth(duration: 0.3)) { summary = s }
         }
