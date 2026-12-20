@@ -40,7 +40,8 @@ struct PlaylistDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 CollectionActionsMenu(tracks: tracks, group: DownloadManager.DownloadGroup(
                     id: "playlist:\(id)", kind: .playlist, name: name,
-                    image: tracks.first?.image ?? "", trackHashes: tracks.map { $0.trackhash }))
+                    image: tracks.first?.image ?? "", trackHashes: tracks.map { $0.trackhash },
+                    cover: cover?.customImage))
             }
         }
         .environment(\.leavesAfterDownloadRemoval, isOfflineCopy)
@@ -92,12 +93,23 @@ struct PlaylistDetailView: View {
         if let d = try? await API.shared.playlist(id) {
             tracks = d.tracks
             info = d.info
+            DownloadManager.shared.setCover(d.info.customImage, forGroup: "playlist:\(id)")
             await loadBgImage(p: d.info)
         } else if let group = DownloadManager.shared.downloadGroups.first(where: { $0.id == "playlist:\(id)" }) {
             tracks = DownloadManager.shared.tracks(in: group)
             isOfflineCopy = !tracks.isEmpty
+            // The saved cover when the playlist has one, else the downloaded tracks' own artwork.
+            let offline = Playlist(stub: id, name: name, image: group.cover, images: Self.coverImages(tracks))
+            info = offline
+            await loadBgImage(p: offline)
         }
         loading = false
+    }
+
+    // The first four different covers among a playlist's tracks, for its 2×2 cover.
+    nonisolated static func coverImages(_ tracks: [Track]) -> [PlaylistImage] {
+        var seen = Set<String>()
+        return tracks.map(\.image).filter { !$0.isEmpty && seen.insert($0).inserted }.prefix(4).map { PlaylistImage(image: $0) }
     }
 
     private func loadBgImage(p: Playlist) async {
@@ -114,10 +126,8 @@ struct PlaylistDetailView: View {
         let images = await withTaskGroup(of: (Int, UIImage)?.self) { group -> [UIImage] in
             for (i, h) in unique.enumerated() {
                 group.addTask {
-                    guard let url = API.shared.img(h, size: "small") else { return nil }
-                    var req = URLRequest(url: url)
-                    if let tk = API.shared.token { req.setValue("Bearer \(tk)", forHTTPHeaderField: "Authorization") }
-                    guard let (data, _) = try? await Net.session.data(for: req),
+                    guard let url = API.shared.img(h, size: "small"),
+                          let data = await ImageDiskCache.fetch([url], token: API.shared.token),
                           let img = UIImage(data: data) else { return nil }
                     return (i, img)
                 }

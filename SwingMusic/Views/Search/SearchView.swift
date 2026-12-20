@@ -45,9 +45,12 @@ struct SearchView: View {
     @State private var searching = false
     @State private var task: Task<Void, Never>?
     @State private var recents: [RecentSearchItem] = SearchHistory.load()
+    // The longer lists the Songs and Works scopes ask for, for the current query.
+    @State private var songs: [Track]?
+    @State private var works: [WorkTileRow]?
 
     enum SearchScope: String, CaseIterable, Identifiable {
-        case all = "All", songs = "Songs", albums = "Albums", artists = "Artists"
+        case all = "All", songs = "Songs", works = "Works", albums = "Albums", artists = "Artists"
         var id: String { rawValue }
     }
 
@@ -62,6 +65,7 @@ struct SearchView: View {
                 }
                 .onSubmit(of: .search) { runSearch(query, delay: 0) }
                 .onChange(of: query) { _, v in runSearch(v, delay: 300_000_000) }
+                .onChange(of: scope) { loadScope() }
                 .appDestinations(zoom: nil)
                 #if DEBUG
                 .task {
@@ -144,11 +148,13 @@ struct SearchView: View {
     }
 
     private func isEmpty(_ r: SearchResult) -> Bool {
-        (r.tracks ?? []).isEmpty && (r.albums ?? []).isEmpty && (r.artists ?? []).isEmpty
+        (r.tracks ?? []).isEmpty && (r.albums ?? []).isEmpty && (r.artists ?? []).isEmpty && (r.works ?? []).isEmpty
+            && r.top_result == nil
     }
 
     private func resultsList(_ r: SearchResult) -> some View {
-        let tracks = r.tracks ?? []
+        let tracks = scope == .songs ? songs ?? r.tracks ?? [] : r.tracks ?? []
+        let workRows = scope == .works ? works ?? r.works ?? [] : r.works ?? []
         let albums = r.albums ?? []
         let artists = r.artists ?? []
         let limit = scope == .all ? 5 : .max
@@ -156,42 +162,11 @@ struct SearchView: View {
             if scope == .all, let top = r.top_result, !top.displayName.isEmpty {
                 Section { topResultRow(top, tracks: tracks).searchInsets() } header: { Text("Top Result").searchInsets() }
             }
+            if scope == .all || scope == .works, !workRows.isEmpty {
+                Section { ForEach(workRows) { workRow($0).searchInsets() } } header: { Text("Works").searchInsets() }
+            }
             if scope == .all || scope == .songs, !tracks.isEmpty {
-                Section {
-                    ForEach(tracks.prefix(limit)) { t in
-                        HStack(spacing: 0) {
-                            Button {
-                                record(RecentSearchItem(kind: .track, hash: t.trackhash, title: t.title, subtitle: t.artist, image: t.image, track: t))
-                                state.player.play(t, from: tracks, source: .search(query))
-                            } label: {
-                                row(image: API.shared.img(t.image, size: "small"), round: false,
-                                    title: t.title, subtitle: t.artist,
-                                    playing: state.isCurrentTrack(t), explicit: t.isExplicit)
-                            }
-                            .buttonStyle(.plain)
-                            Menu {
-                                TrackMenuItems(track: t)
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(.secondary.opacity(0.5))
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .menuOrder(.fixed)
-                        }
-                        .contextMenu { TrackMenuItems(track: t) }
-                        .tint(.primary)
-                        .swipeActions(edge: .trailing) {
-                            Button { state.player.addNext(t) } label: { Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") }
-                                .tint(.indigo)
-                            Button { state.player.addLast(t) } label: { Label("Play Last", systemImage: "text.line.last.and.arrowtriangle.forward") }
-                                .tint(.orange)
-                        }
-                        .searchInsets()
-                    }
-                } header: { Text("Songs").searchInsets() }
+                Section { ForEach(tracks.prefix(limit)) { trackRow($0, in: tracks) } } header: { Text("Songs").searchInsets() }
             }
             if scope == .all || scope == .albums, !albums.isEmpty {
                 Section {
@@ -235,9 +210,107 @@ struct SearchView: View {
         .squeezeMiniPlayer(state)
     }
 
+    private func trackRow(_ t: Track, in tracks: [Track]) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                record(RecentSearchItem(kind: .track, hash: t.trackhash, title: t.title, subtitle: t.artist, image: t.image, track: t))
+                state.player.play(t, from: tracks, source: .search(query))
+            } label: {
+                // a classical track reads as a movement: its movement title, then its work
+                row(image: API.shared.img(t.image, size: "small"), round: false,
+                    title: t.classical?.title ?? t.title, subtitle: t.classical?.sub ?? t.artist,
+                    playing: state.isCurrentTrack(t), explicit: t.isExplicit)
+            }
+            .buttonStyle(.plain)
+            Menu {
+                TrackMenuItems(track: t)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.secondary.opacity(0.5))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .menuOrder(.fixed)
+        }
+        .contextMenu { TrackMenuItems(track: t) }
+        .tint(.primary)
+        .swipeActions(edge: .trailing) {
+            Button { state.player.addNext(t) } label: { Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") }
+                .tint(.indigo)
+            Button { state.player.addLast(t) } label: { Label("Play Last", systemImage: "text.line.last.and.arrowtriangle.forward") }
+                .tint(.orange)
+        }
+        .searchInsets()
+    }
+
+    // A work on its recording: opens the work.
+    private func workRow(_ w: WorkTileRow) -> some View {
+        NavigationLink(value: WorkRoute(workhash: w.workhash, albumhash: w.albumhash)) {
+            classicalRow(
+                WorkTile(mark: w.mark, seed: w.workhash, tint: w.tint, size: 48), kicker: nil,
+                title: AlbumDetailView.title(w.name, alias: w.nickname ?? w.subtitle),
+                lines: [[w.catalogue, w.composer].compactMap { $0 }.joined(separator: " · ")]
+            )
+        }
+    }
+
+    // A tile or portrait, then a composer line, the title, and lines of detail.
+    // `wrap` lets the second line of text (the title under a composer, else the detail) run to two lines.
+    private func classicalRow(_ leading: some View, kicker: String?, title: Text, lines: [String], wrap: Bool = false) -> some View {
+        let hasKicker = !(kicker ?? "").isEmpty
+        return HStack(spacing: 12) {
+            leading
+            VStack(alignment: .leading, spacing: 2) {
+                if let kicker, hasKicker { ComposerLine(name: kicker) }
+                title.font(.body).foregroundStyle(.primary).lineLimit(wrap && hasKicker ? 2 : 1)
+                ForEach(lines.filter { !$0.isEmpty }, id: \.self) {
+                    Text($0).font(.subheadline).foregroundStyle(.secondary).lineLimit(wrap && !hasKicker ? 2 : 1)
+                }
+                .multilineTextAlignment(.leading)
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(.rect)
+    }
+
+    // What the person has in the library: "26 works · 62 tracks · 6 albums".
+    nonisolated static func personLine(_ top: TopResult) -> String {
+        func count(_ n: Int?, _ one: String) -> String? { n.map { "\($0) \($0 == 1 ? one : one + "s")" } }
+        return [count(top.work_count, "work"), count(top.track_count, "track"), count(top.album_count, "album")]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
     @ViewBuilder
     private func topResultRow(_ top: TopResult, tracks: [Track]) -> some View {
         switch top.type {
+        case "composer", "performer":
+            NavigationLink(value: Artist(stub: top.artisthash ?? "", name: top.displayName, image: top.image ?? "")) {
+                classicalRow(PersonAvatar(name: top.displayName, image: top.image, tint: top.tint, size: 64), kicker: nil,
+                             title: Text(top.displayName), lines: [Self.personLine(top)], wrap: true)
+            }
+        case "work":
+            NavigationLink(value: WorkRoute(workhash: top.workhash ?? "", albumhash: top.albumhash)) {
+                classicalRow(
+                    WorkTile(mark: top.mark, seed: top.workhash ?? "", tint: top.tint, size: 64), kicker: top.composer,
+                    title: AlbumDetailView.title(top.displayName, alias: top.nickname ?? top.subtitle),
+                    lines: [], wrap: true
+                )
+            }
+        case "movement":
+            Button {
+                guard let t = top.track else { return }
+                record(RecentSearchItem(kind: .track, hash: t.trackhash, title: t.title, subtitle: t.artist, image: t.image, track: t))
+                state.player.play(t, from: [t], source: .search(query))
+            } label: {
+                classicalRow(
+                    WorkTile(mark: top.mark, seed: top.workhash ?? "", tint: top.tint, size: 64), kicker: nil,
+                    title: Text(top.displayName),
+                    lines: [[top.catalogue, top.work].compactMap { $0 }.joined(separator: " · ")], wrap: true
+                )
+            }
+            .tint(.primary)
         case "artist":
             NavigationLink(value: Artist(stub: top.artisthash ?? "", name: top.displayName, image: top.image ?? "")) {
                 row(image: API.shared.artistImg(top.image ?? "", size: "medium"), round: true,
@@ -290,6 +363,7 @@ struct SearchView: View {
     private func runSearch(_ q: String, delay: UInt64) {
         task?.cancel()
         let trimmed = q.trimmingCharacters(in: .whitespaces)
+        songs = nil; works = nil
         if trimmed.isEmpty { result = nil; searching = false; return }
         task = Task {
             if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
@@ -299,6 +373,24 @@ struct SearchView: View {
             guard !Task.isCancelled else { return }
             result = r
             searching = false
+            loadScope()
+        }
+    }
+
+    // The Songs and Works scopes list more than the top results carry: asked for once per query.
+    private func loadScope() {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard result != nil, !q.isEmpty else { return }
+        Task {
+            // "songs": tracks and movements in one list, in the server's order
+            if scope == .songs, songs == nil, let found: [Track] = try? await API.shared.searchItems("songs", q),
+               q == query.trimmingCharacters(in: .whitespaces) {
+                songs = found
+            }
+            if scope == .works, works == nil, let found: [WorkTileRow] = try? await API.shared.searchItems("works", q),
+               q == query.trimmingCharacters(in: .whitespaces) {
+                works = found
+            }
         }
     }
 

@@ -37,6 +37,7 @@ struct SwingMusicApp: App {
                     RemoteControl.shared.start()
                     Task {
                         if await API.shared.ensureReachable() { await reloadAfterServerSwitch() }
+                        await API.shared.refreshTokenIfDue()
                         await ScrobbleQueue.shared.flush()
                     }
                 }

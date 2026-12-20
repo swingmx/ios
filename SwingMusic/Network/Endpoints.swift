@@ -24,9 +24,10 @@ extension API {
         try await get("/getall/artists", q: ["start": "\(start)", "limit": "\(limit)"])
     }
 
-    // `limit` caps each "More from" row.
+    // `limit` caps each "More from" row. With `classical_view` a classical album comes as works; any
+    // other album comes back as it would without it.
     func album(_ hash: String) async throws -> AlbumDetail {
-        struct B: Encodable { let albumhash: String; let limit = 12 }
+        struct B: Encodable { let albumhash: String; let limit = 12; let classical_view = true }
         return try await post("/album", body: B(albumhash: hash))
     }
 
@@ -52,6 +53,11 @@ extension API {
         try await get("/artist/\(hash)", q: Self.artistQuery)
     }
 
+    // A composer's or performer's works: all of them, or those `filter` leaves, a query key and its value.
+    func personWorks(_ hash: String, filter: (key: String, slug: String)? = nil) async throws -> [WorkRow] {
+        (try await get("/artist/\(hash)/works", q: filter.map { [$0.key: $0.slug] } ?? [:]) as PersonWorks).works
+    }
+
     // The raw responses behind the artist screen, saved as-is for offline use.
     func artistSnapshot(_ hash: String) async throws -> (detail: Data, tracks: Data) {
         async let detail = getData("/artist/\(hash)", q: Self.artistQuery)
@@ -59,8 +65,21 @@ extension API {
         return try await (detail, tracks)
     }
 
+    // A plain list for an artist. For a composer or performer the server sends their works instead,
+    // and the tracks are those works' movements, in order, each with its work noted.
     func artistTracks(_ hash: String) async throws -> [Track] {
-        try await get("/artist/\(hash)/tracks")
+        struct ByWork: Decodable { let works: [ClassicalWork] }
+        let data = try await getData("/artist/\(hash)/tracks")
+        if let tracks = try? JSONDecoder().decode([Track].self, from: data) { return tracks }
+        let works = try JSONDecoder().decode(ByWork.self, from: data).works
+        return Track.stamped(works.flatMap(\.movements), with: works)
+    }
+
+    // The works these queued tracks are movements of, each with those tracks' movement titles.
+    func queueWorks(_ trackhashes: [String]) async throws -> [ClassicalWork] {
+        struct Body: Encodable { let trackhashes: [String] }
+        struct Reply: Decodable { let works: [ClassicalWork] }
+        return (try await post("/classical/queue-works", body: Body(trackhashes: trackhashes)) as Reply).works
     }
 
     func similarArtists(_ hash: String, limit: Int = 12) async throws -> [Artist] {
@@ -136,18 +155,28 @@ extension API {
     }
 
     func search(_ q: String) async throws -> SearchResult {
-        try await get("/search/top", q: ["q": q, "limit": "20"])
+        try await get("/search/top", q: ["q": q, "limit": "20", "classical": "true"])
+    }
+
+    // One kind of result on its own: "tracks", "movements" or "works".
+    func searchItems<T: Decodable>(_ type: String, _ q: String) async throws -> [T] {
+        (try await get("/search/", q: ["itemtype": type, "q": q, "start": "0", "limit": "30", "classical": "true"]) as SearchPage<T>).results
     }
 
     func albumColor(_ hash: String) async throws -> String? {
         (try await get("/colors/album/\(hash)") as ColorResponse).color
     }
 
-    func toggleFavorite(hash: String, type: String, add: Bool) async throws {
-        struct B: Encodable { let hash: String; let type: String }
+    // `albumhash` is for a work: the album whose recording it was favorited from.
+    func toggleFavorite(hash: String, type: String, add: Bool, albumhash: String? = nil) async throws {
+        struct B: Encodable { let hash: String; let type: String; let albumhash: String? }
         struct E: Decodable {}
         let _: E = try await post(add ? "/favorites/add" : "/favorites/remove",
-                                  body: B(hash: hash, type: type))
+                                  body: B(hash: hash, type: type, albumhash: albumhash))
+    }
+
+    func work(_ route: WorkRoute) async throws -> WorkDetail {
+        try await get("/classical/work/\(route.workhash)", q: route.albumhash.map { ["albumhash": $0] } ?? [:])
     }
 
     func checkFavorite(hash: String, type: String) async throws -> Bool {
@@ -235,3 +264,5 @@ extension API {
     }
 
 }
+
+private struct SearchPage<T: Decodable>: Decodable { let results: [T] }

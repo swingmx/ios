@@ -127,7 +127,7 @@ struct NowPlayingSongHeader: View {
 
     private var artistText: String {
         guard usesReferenceLayout else { return song.artistText }
-        return song.allArtists
+        return song.artistText
     }
 }
 

@@ -237,6 +237,8 @@ struct NowPlayingSourceHeader: View {
         case .playlist(let id): .playlist(Playlist(stub: id, name: name, image: nil))
         case .mix(let id, let sourcehash): .mix(Mix(stub: id, title: name, image: "", sourcehash: sourcehash))
         case .collection(let id): Int(id).map { .collection(MusicCollection(id: $0, name: name, image: nil)) }
+        // the recording being played, as the web client's link opens it
+        case .work(let h): .work(WorkRoute(workhash: h, albumhash: AudioPlayer.shared.current?.albumhash))
         default: nil
         }
     }

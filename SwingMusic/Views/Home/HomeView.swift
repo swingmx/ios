@@ -274,6 +274,9 @@ struct HomeView: View {
         case .collection(let c):
             NavigationLink(value: c) { CollectionCard(collection: c, kind: kind) }
                 .buttonStyle(PressableCardStyle())
+        case .work(let w):
+            NavigationLink(value: WorkRoute(workhash: w.workhash, albumhash: w.albumhash)) { WorkCard(work: w, kind: kind) }
+                .buttonStyle(PressableCardStyle())
         case .track(let t):
             Button { playTrack(t, from: [t], section: section) } label: { TrackCard(track: t, kind: kind) }
             .buttonStyle(PressableCardStyle())

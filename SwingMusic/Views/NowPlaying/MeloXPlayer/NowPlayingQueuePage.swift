@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit.UIGestureRecognizerSubclass
 
 struct NowPlayingQueuePage: View {
     @Environment(PlayerStore.self) private var player
@@ -54,7 +55,7 @@ struct NowPlayingQueuePage: View {
 
                 Color.clear
                     .frame(height: 1)
-                    .background(ScrollViewFinder { scroll.scrollView = $0 })
+                    .background(ScrollViewFinder { followTouches(in: $0) })
                     .offset(y: middleShift)
                     .id(Self.currentAnchorID)
                     .listRowInsets(.init())
@@ -235,7 +236,9 @@ struct NowPlayingQueuePage: View {
 
     // From row counts, not the list's content size, which would change with it and loop.
     private var bottomFiller: CGFloat {
-        let upNext = songHeaderHeight + 60 + CGFloat(upcomingEntries.count) * rowHeight
+        let heads = runs.heads.filter { $0 > player.currentIndex }.count
+        let gaps = upcomingEntries.reduce(0) { $0 + gapAbove($1.queueIndex) }
+        let upNext = songHeaderHeight + 60 + CGFloat(upcomingEntries.count) * rowHeight + CGFloat(heads) * headHeight + gaps
         return max(1, visibleHeight - upNext)
     }
 
@@ -255,6 +258,25 @@ struct NowPlayingQueuePage: View {
         var headerY: CGFloat = 0
         var listY: CGFloat = 0
         weak var scrollView: UIScrollView?
+        weak var follower: TouchFollower?
+    }
+
+    // A drag starts on a row's handle, but the list recycles that row once the drag scrolls it out of
+    // sight, which ends the row's own gesture without a word. This follows the same finger from the
+    // list itself, so the drag keeps moving and is dropped when the finger lifts.
+    private func followTouches(in scrollView: UIScrollView) {
+        scroll.scrollView = scrollView
+        let follower = scroll.follower ?? TouchFollower()
+        if scroll.follower == nil {
+            scrollView.addGestureRecognizer(follower)
+            scroll.follower = follower
+        }
+        follower.moved = { dy in
+            guard drag != nil, drag?.dropTop == nil else { return }
+            drag?.translation = dy
+            updateLanding()
+        }
+        follower.ended = { dropDragged() }
     }
 
     // The shared song header follows its slot in the list, measured while on screen.
@@ -360,39 +382,81 @@ struct NowPlayingQueuePage: View {
     // MARK: Reordering from the drag handle
 
     private struct QueueDrag {
-        let from: Int
+        let item: QueueItem
+        // Its place among the list's entries, how many of them it takes along (a header takes its
+        // movements), and the height of them all.
+        let at: Int
+        let span: Int
+        let height: CGFloat
+        // half the height of the entry under the finger
+        let probe: CGFloat
         let startTop: CGFloat
         let startOffset: CGFloat
         var translation: CGFloat = 0
-        // where the track would land: how many other queue entries end up above it
+        // where it would land: how many other entries end up above it
         var landing: Int
         var dropTop: CGFloat?
     }
 
     @State private var drag: QueueDrag?
     @State private var titleHeight: CGFloat = 48
+    @ScaledMetric(relativeTo: .body) private var headHeight = QueueWorkHead.baseHeight
+
+    private var runs: (heads: Set<Int>, grouped: Set<Int>) {
+        Track.workRuns(player.queue, current: player.currentIndex)
+    }
+
+    private var items: [QueueItem] { QueueItem.list(player.queue, current: player.currentIndex) }
+
+    // Space above a row that follows a work's movements without being one, so it doesn't read as part
+    // of the work. A header brings its own space above it.
+    private func gapAbove(_ i: Int) -> CGFloat {
+        QueueItem.endsWork(i, grouped: runs.grouped, current: player.currentIndex) ? 14 : 0
+    }
 
     private func queueRow(_ entry: UpcomingQueueEntry, dimmed: Bool) -> some View {
         let i = entry.queueIndex
+        let runs = runs
+        let head = items.first { $0.isHead && $0.index == i }
         return NowPlayingQueueRow(
             entry: entry,
             dimmed: dimmed,
-            onDrag: { top, dy in dragChanged(i, top: top, dy: dy) },
+            gapAbove: gapAbove(i),
+            head: head == nil ? nil : entry.song.work,
+            grouped: runs.grouped.contains(i),
+            headHidden: head.map(isDragged) ?? false,
+            headOffset: head.map(shift(for:)) ?? 0,
+            rowHidden: isDragged(.row(i)),
+            rowOffset: shift(for: .row(i)),
+            onHeadDrag: { top, dy in if let head { dragChanged(head, top: top, dy: dy) } },
+            onDrag: { top, dy in dragChanged(.row(i), top: top, dy: dy) },
             onDrop: dropDragged,
             onMove: { to in player.moveQueueItem(from: i, to: to) },
             onRemove: { withAnimation(.smooth(duration: 0.28)) { player.removeQueueItem(at: i) } }
         )
-        .opacity(drag?.from == i ? 0 : 1)
-        .offset(y: shift(for: i))
     }
 
     @ViewBuilder
     private var draggedRow: some View {
-        if let d = drag, player.queue.indices.contains(d.from) {
-            NowPlayingQueueRow(
-                entry: UpcomingQueueEntry(id: .init(songID: "dragged", occurrence: 0), queueIndex: d.from, song: player.queue[d.from]),
-                dimmed: false
-            )
+        if let d = drag, player.queue.indices.contains(d.item.index) {
+            VStack(spacing: 0) {
+                if case .head(let first, let count) = d.item, let work = player.queue[first].work {
+                    // a header is dragged with its movements under it
+                    QueueWorkHead(work: work)
+                    ForEach(first ..< min(first + count, player.queue.count), id: \.self) { i in
+                        NowPlayingQueueRow(
+                            entry: UpcomingQueueEntry(id: .init(songID: "dragged", occurrence: i), queueIndex: i, song: player.queue[i]),
+                            dimmed: false, grouped: true
+                        )
+                    }
+                } else {
+                    NowPlayingQueueRow(
+                        entry: UpcomingQueueEntry(id: .init(songID: "dragged", occurrence: 0), queueIndex: d.item.index,
+                                                  song: player.queue[d.item.index]),
+                        dimmed: false
+                    )
+                }
+            }
             .background {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(.thinMaterial)
@@ -409,36 +473,72 @@ struct NowPlayingQueuePage: View {
         (player.currentIndex > 0 ? 20 : 0) + 1 + (presentation == .portrait ? songHeaderHeight : 0) + 60 + titleHeight
     }
 
-    // Content position from row counts; queue rows have a fixed height.
-    private func virtualTop(_ j: Int) -> CGFloat {
-        let c = player.currentIndex
-        if j <= c { return CGFloat(j) * rowHeight }
-        return CGFloat(c) * rowHeight + middleHeight + CGFloat(j - c - 1) * rowHeight
+    private func height(_ item: QueueItem) -> CGFloat {
+        if item.isHead { return headHeight }
+        // shortcut: a drag measures gaps as the queue stood when it began, so a drop can settle up to a gap off; recompute per landing if that shows
+        return item.index == player.currentIndex ? middleHeight : rowHeight + gapAbove(item.index)
     }
 
-    private func height(_ j: Int) -> CGFloat { j == player.currentIndex ? middleHeight : rowHeight }
-
-    private var middleShift: CGFloat { shift(for: player.currentIndex) }
-
-    // Entries between the dragged track and where it would land step aside by one row.
-    private func shift(for k: Int) -> CGFloat {
-        guard let d = drag, k != d.from else { return 0 }
-        if d.landing > d.from, k > d.from, k <= d.landing { return -rowHeight }
-        if d.landing < d.from, k >= d.landing, k < d.from { return rowHeight }
-        return 0
-    }
-
-    private func landing(for d: QueueDrag) -> Int {
-        let center = virtualTop(d.from) + d.translation + scroll.offset - d.startOffset + rowHeight / 2
-        return player.queue.indices.reduce(0) { n, k in
-            k != d.from && virtualTop(k) + height(k) / 2 < center ? n + 1 : n
+    // Each entry's top in the list's content, from its height and those above it.
+    private func tops(_ items: [QueueItem]) -> [CGFloat] {
+        var top: CGFloat = 0
+        return items.map { item in
+            defer { top += height(item) }
+            return top
         }
     }
 
-    private func dragChanged(_ from: Int, top: CGFloat, dy: CGFloat) {
+    private var middleShift: CGFloat { shift(for: .row(player.currentIndex)) }
+
+    // Whether this entry is part of what is being dragged.
+    private func isDragged(_ item: QueueItem) -> Bool {
+        guard let d = drag, let p = items.firstIndex(of: item) else { return false }
+        return p >= d.at && p < d.at + d.span
+    }
+
+    // Entries between the dragged block and where it would land step aside by its height.
+    private func shift(for item: QueueItem) -> CGFloat {
+        guard let d = drag, let p = items.firstIndex(of: item), p < d.at || p >= d.at + d.span else { return 0 }
+        // its place among the entries that are not dragged
+        let r = p < d.at ? p : p - d.span
+        if d.landing > d.at, r >= d.at, r < d.landing { return -d.height }
+        if d.landing < d.at, r >= d.landing, r < d.at { return d.height }
+        return 0
+    }
+
+    // How many of the other entries the block is below. It passes an entry once its leading edge,
+    // the top going up and the bottom going down, is half an entry past that entry's middle: for a
+    // single row that is when their middles cross.
+    private func landing(for d: QueueDrag) -> Int {
+        let items = items
+        let tops = tops(items)
+        guard tops.indices.contains(d.at) else { return d.at }
+        let top = tops[d.at] + d.translation + scroll.offset - d.startOffset
+        func passed(_ p: Int) -> Bool {
+            let middle = tops[p] + height(items[p]) / 2
+            return p < d.at ? middle < top + d.probe : middle < top + d.height - d.probe
+        }
+        let work = player.queue.indices.contains(d.item.index) ? player.queue[d.item.index].work?.workhash : nil
+        return items.indices.reduce(0) { n, p in
+            guard p < d.at || p >= d.at + d.span else { return n }
+            // Between another work's header and its first movement is the same queue position as above
+            // the header, so the header is passed only together with that movement. A movement of the
+            // same work can still be dropped under its own header, at the top of the work.
+            if items[p].isHead, items.indices.contains(p + 1), !(p + 1 >= d.at && p + 1 < d.at + d.span),
+               player.queue[items[p].index].work?.workhash != work {
+                return passed(p + 1) ? n + 1 : n
+            }
+            return passed(p) ? n + 1 : n
+        }
+    }
+
+    private func dragChanged(_ item: QueueItem, top: CGFloat, dy: CGFloat) {
         if drag == nil {
-            guard player.queue.indices.contains(from), from != player.currentIndex else { return }
-            drag = QueueDrag(from: from, startTop: top - scroll.listY, startOffset: scroll.offset, landing: from)
+            guard let at = items.firstIndex(of: item), item.isHead || item.index != player.currentIndex else { return }
+            let span = QueueItem.span(item)
+            let block = items[at ..< min(at + span, items.count)]
+            drag = QueueDrag(item: item, at: at, span: block.count, height: block.reduce(0) { $0 + height($1) },
+                             probe: height(item) / 2, startTop: top - scroll.listY, startOffset: scroll.offset, landing: at)
             scroll.followsCurrent = false
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             autoScroll()
@@ -461,14 +561,25 @@ struct NowPlayingQueuePage: View {
 
     private func dropDragged() {
         guard var d = drag, d.dropTop == nil else { return }
+        let items = items
+        let tops = tops(items)
+        guard tops.indices.contains(d.at) else { drag = nil; return }
         let f = d.landing
-        let finalTop = f > d.from ? virtualTop(f) + height(f) - rowHeight : f < d.from ? virtualTop(f) : virtualTop(d.from)
-        d.dropTop = d.startTop + finalTop - virtualTop(d.from) - (scroll.offset - d.startOffset)
+        // below the entries that end up above it
+        var rest = items
+        rest.removeSubrange(d.at ..< min(d.at + d.span, rest.count))
+        let finalTop = rest.prefix(f).reduce(0) { $0 + height($1) }
+        d.dropTop = d.startTop + finalTop - tops[d.at] - (scroll.offset - d.startOffset)
         withAnimation(.smooth(duration: 0.2)) { drag = d }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             // animated: when the change is above the visible rows, the list keeps them in place and they slide back
             withAnimation(.smooth(duration: 0.25)) {
-                player.moveQueueItem(from: d.from, to: f > d.from ? f + 1 : f)
+                if let m = QueueItem.move(items, at: d.at, landing: f, queueCount: player.queue.count) {
+                    // one track at a time, each to before the same place: a work's movements keep their order
+                    for k in 0 ..< m.count {
+                        player.moveQueueItem(from: m.to > m.from ? m.from : m.from + k, to: m.to > m.from ? m.to : m.to + k)
+                    }
+                }
                 drag = nil
                 refreshSongHeader()
             }
@@ -480,7 +591,7 @@ struct NowPlayingQueuePage: View {
         Task { @MainActor in
             while let d = drag, d.dropTop == nil {
                 if let sv = scroll.scrollView {
-                    let center: CGFloat = d.startTop + d.translation + rowHeight / 2
+                    let center: CGFloat = d.startTop + d.translation + d.probe
                     let upper: CGFloat = (isSongHeaderHidden ? 60 : 0) + 50
                     let lower: CGFloat = visibleHeight - 50
                     var step: CGFloat = 0
@@ -498,6 +609,34 @@ struct NowPlayingQueuePage: View {
             }
         }
     }
+}
+
+// Watches a touch without ever claiming it or getting in another gesture's way.
+private final class TouchFollower: UIGestureRecognizer {
+    // how far the finger is from where it came down
+    var moved: ((CGFloat) -> Void)?
+    var ended: (() -> Void)?
+    private var startY: CGFloat?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if startY == nil { startY = touches.first?.location(in: nil).y }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let startY, let touch = touches.first { moved?(touch.location(in: nil).y - startY) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { finish() }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { finish() }
+
+    private func finish() {
+        ended?()
+        state = .failed
+    }
+
+    override func reset() { startY = nil }
+    override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
 }
 
 // The List's scroll view, for scrolling while a track is dragged.
@@ -594,6 +733,18 @@ private struct NowPlayingQueueRow: View {
 
     let entry: UpcomingQueueEntry
     var dimmed = false
+    var gapAbove: CGFloat = 0
+    // the work to name above this row, the first of a run of its movements
+    var head: QueueWork? = nil
+    // under a work's header: the row names its performers, not the work again
+    var grouped = false
+    // The header and the row are separate entries to drag, as in the web client: each is hidden while
+    // it is the one being dragged, and steps aside on its own while another is dragged past.
+    var headHidden = false
+    var headOffset: CGFloat = 0
+    var rowHidden = false
+    var rowOffset: CGFloat = 0
+    var onHeadDrag: ((CGFloat, CGFloat) -> Void)?
     // top on screen, and how far the handle has been dragged
     var onDrag: ((CGFloat, CGFloat) -> Void)?
     var onDrop: (() -> Void)?
@@ -608,6 +759,12 @@ private struct NowPlayingQueueRow: View {
     @ScaledMetric(relativeTo: .subheadline) private var detailSize: CGFloat = 14
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+        if let head {
+            QueueWorkHead(work: head, onDrag: onHeadDrag, onDrop: onDrop)
+                .opacity(headHidden ? 0 : dimmed ? 0.55 : 1)
+                .offset(y: headOffset)
+        }
         HStack(spacing: 0) {
         Button(action: play) {
             HStack(spacing: 12) {
@@ -623,7 +780,7 @@ private struct NowPlayingQueueRow: View {
                         .lineLimit(1)
                         .explicitBadge(entry.song.isExplicit)
 
-                    Text(entry.song.artistText)
+                    Text(grouped ? entry.song.allArtists : entry.song.artistText)
                         .font(.system(size: detailSize))
                         .foregroundStyle(.white.opacity(0.58))
                         .lineLimit(1)
@@ -653,6 +810,10 @@ private struct NowPlayingQueueRow: View {
                 .accessibilityHidden(true)
         }
         .pullActions(leading: removeAction, trailing: removeAction)
+        .opacity(rowHidden ? 0 : 1)
+        .offset(y: rowOffset)
+        }
+        .padding(.top, gapAbove)
         .accessibilityElement(children: .combine)
         .accessibilityActions {
             if let onMove {
@@ -680,6 +841,104 @@ private struct NowPlayingQueueRow: View {
         Task {
             await player.playFromQueue(at: entry.queueIndex)
         }
+    }
+}
+
+// A work's name above a run of its movements in the queue. Dragging it moves the whole work.
+private struct QueueWorkHead: View {
+    let work: QueueWork
+    var onDrag: ((CGFloat, CGFloat) -> Void)?
+    var onDrop: (() -> Void)?
+    @State private var top: CGFloat = 0
+    static let baseHeight: CGFloat = 52
+    @ScaledMetric(relativeTo: .body) private var height = baseHeight
+    @ScaledMetric(relativeTo: .body) private var titleSize: CGFloat = 16
+    @ScaledMetric(relativeTo: .subheadline) private var detailSize: CGFloat = 13
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                if let composer = work.composer {
+                    Text(composer)
+                        .font(.system(size: detailSize, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.58))
+                        .lineLimit(1)
+                }
+                Text(work.title)
+                    .font(.system(size: titleSize, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .padding(.bottom, 4)
+
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 17))
+                .foregroundStyle(.white.opacity(0.45))
+                .frame(width: 44, height: height)
+                .contentShape(.rect)
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                        .onChanged { onDrag?(top, $0.translation.height) }
+                        .onEnded { _ in onDrop?() }
+                )
+                .accessibilityHidden(true)
+        }
+        .frame(height: height)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top = $0 }
+    }
+}
+
+// The queue as its list lays it out, as in the web client: a work's header is an entry of its own,
+// above the rows of its movements. `index` is the queue position of a row, or of a header's first movement.
+enum QueueItem: Equatable {
+    case head(Int, count: Int)
+    case row(Int)
+
+    var index: Int {
+        switch self { case .head(let i, _), .row(let i): i }
+    }
+
+    var isHead: Bool {
+        if case .head = self { true } else { false }
+    }
+
+    static func list(_ queue: [Track], current: Int) -> [QueueItem] {
+        let heads = Track.workRuns(queue, current: current).heads
+        var out: [QueueItem] = []
+        for i in queue.indices {
+            if heads.contains(i) {
+                var n = 1
+                while i + n < queue.count, i + n != current, queue[i + n].work?.workhash == queue[i].work?.workhash { n += 1 }
+                out.append(.head(i, count: n))
+            }
+            out.append(.row(i))
+        }
+        return out
+    }
+
+    // Whether the row at `i` comes straight after a work's movements without being one itself.
+    static func endsWork(_ i: Int, grouped: Set<Int>, current: Int) -> Bool {
+        i != current && grouped.contains(i - 1) && !grouped.contains(i)
+    }
+
+    // How many of the list's entries are dragged with this one: a header takes its movements' rows.
+    static func span(_ item: QueueItem) -> Int {
+        if case .head(_, let n) = item { n + 1 } else { 1 }
+    }
+
+    // What dropping the entry at `at` does once `landing` of the entries not dragged are above it:
+    // the tracks to move, and the queue position they go before, which is that of the entry now
+    // below. Nil when nothing would change. A header takes its whole work.
+    static func move(_ items: [QueueItem], at: Int, landing: Int, queueCount: Int) -> (from: Int, count: Int, to: Int)? {
+        guard items.indices.contains(at) else { return nil }
+        let item = items[at]
+        var rest = items
+        rest.removeSubrange(at ..< min(at + span(item), rest.count))
+        let to = landing < rest.count ? rest[landing].index : queueCount
+        var count = 1
+        if case .head(_, let n) = item { count = n }
+        guard to < item.index || to > item.index + count else { return nil }
+        return (item.index, count, to)
     }
 }
 

@@ -125,6 +125,7 @@ final class AppState {
         case playlist(Playlist)
         case mix(Mix)
         case collection(MusicCollection)
+        case work(WorkRoute)
     }
 
     var navigationTarget: NavTarget?
@@ -354,10 +355,10 @@ final class AppState {
     }
 
     @discardableResult
-    func setArtistFavorite(_ artist: Artist, _ fav: Bool) async -> Bool {
+    func setArtistFavorite(_ artist: Artist, _ fav: Bool, type: String = "artist") async -> Bool {
         applyArtistFavorite(artist, fav)
         do {
-            try await API.shared.toggleFavorite(hash: artist.artisthash, type: "artist", add: fav)
+            try await API.shared.toggleFavorite(hash: artist.artisthash, type: type, add: fav)
             return fav
         } catch {
             applyArtistFavorite(artist, !fav)

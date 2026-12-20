@@ -171,7 +171,7 @@ final class RemoteControl: ObservableObject {
         SystemVolume.shared.$level.dropFirst()
             .sink { [weak self] v in
                 guard let self, isActive, abs(v - volume) > 0.01 else { return }
-                setVolume(v)
+                setVolume(v, own: true)
             }
             .store(in: &cancellables)
     }
@@ -395,7 +395,6 @@ final class RemoteControl: ObservableObject {
             clockOffset = offset
             updateMode()
             Log.info("remote", "sync: pushing local queue (\(playingHere ? "playing" : newer ? "newer" : "server empty"))")
-            await post("/remote/player", ["action": "volume", "value": SystemVolume.shared.value])
             await pushQueue(playedAt: playedAt > 0 ? playedAt + offset : nil)
             return
         }
@@ -508,7 +507,7 @@ final class RemoteControl: ObservableObject {
             activeReachable = dict?["active_reachable"] as? Bool ?? false
             updateMode()
             // playback moved here: this phone plays at its own volume and tells the others
-            if isActive, !wasActive { setVolume(SystemVolume.shared.value) }
+            if isActive, !wasActive { setVolume(SystemVolume.shared.value, own: true) }
             if dict?["active_reachable"] as? Bool == false, playhead.playing {
                 playhead = Playhead(uid: playhead.uid, positionMs: playhead.positionMs, playing: false,
                                     at: Date().timeIntervalSince1970 + clockOffset)
@@ -661,7 +660,7 @@ final class RemoteControl: ObservableObject {
         activeReachable = true
         playhead = p
         updateMode()
-        setVolume(SystemVolume.shared.value)
+        setVolume(SystemVolume.shared.value, own: true)
         if let uid = p.uid, !uids.contains(uid) { await catchUp(-1) }
         if player.isLoaded, currentUID == p.uid {
             let t = Double(p.positionMs) / 1000
@@ -723,6 +722,8 @@ final class RemoteControl: ObservableObject {
                                  "uids": uids, "start_index": player.index, "shuffled": player.shuffle]
         if take {
             op["take"] = true
+            // taking the session brings this phone's volume with it
+            op["volume"] = SystemVolume.shared.value
             op["play"] = player.isLoaded && player.playing
             op["position_ms"] = max(0, Int(player.time * 1000))
         } else {
@@ -835,13 +836,14 @@ final class RemoteControl: ObservableObject {
         command("jump", ["uid": uids[i]])
     }
 
-    func setVolume(_ value: Double) {
+    /// `own`: this phone's volume, not a change to the device it controls. The server drops it once playback has moved on.
+    func setVolume(_ value: Double, own: Bool = false) {
         volume = value
         volumeTask?.cancel()
         volumeTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 200_000_000)
             guard !Task.isCancelled else { return }
-            self?.command("volume", ["value": value])
+            self?.command("volume", own ? ["value": value, "own": true] : ["value": value])
         }
     }
 

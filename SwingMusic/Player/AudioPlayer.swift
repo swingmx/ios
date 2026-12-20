@@ -245,7 +245,45 @@ final class AudioPlayer: ObservableObject {
         return dir.appendingPathComponent("queue_state.json")
     }()
 
+    // Classical tracks reach the queue from many screens, most without their work. Their works are
+    // looked up here, once queued, so the queue and Now Playing can name the movement and its work.
+    private var worksAsked = Set<String>()
+    // Kept by track, so a queue that comes back without them (from another device, say) is named again.
+    private var knownWorks = [String: QueueWork]()
+
+    private func indexWorks() {
+        func named(_ tracks: [Track]) -> [Track] {
+            tracks.map { track in
+                guard track.work == nil, let work = knownWorks[track.trackhash] else { return track }
+                var track = track
+                track.work = work
+                return track
+            }
+        }
+        for track in queue { if let work = track.work { knownWorks[track.trackhash] = work } }
+        if queue.contains(where: { $0.work == nil && knownWorks[$0.trackhash] != nil }) {
+            queue = named(queue)
+            baseOrder = named(baseOrder)
+            if let playing = current, playing.work == nil, let now = named([playing]).first, now.work != nil {
+                current = now
+                updateNowPlayingTraced()
+            }
+        }
+        let missing = queue.filter { $0.isClassical == true && $0.work == nil && worksAsked.insert($0.trackhash).inserted }
+            .map(\.trackhash)
+        guard !missing.isEmpty else { return }
+        Task {
+            guard let works = try? await API.shared.queueWorks(missing) else { return worksAsked.subtract(missing) }
+            for track in Track.stamped(works.flatMap(\.movements), with: works) { knownWorks[track.trackhash] = track.work }
+            indexWorks()
+        }
+    }
+
     private func setupQueuePersistence() {
+        $queue.debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in self?.indexWorks() }
+            .store(in: &queueCancellables)
+
         Publishers.CombineLatest3($queue, $index, $source)
             .debounce(for: .seconds(1), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in self?.persistQueue() }
@@ -1150,8 +1188,8 @@ final class AudioPlayer: ObservableObject {
     private func updateNowPlayingTraced() {
         guard !isController, let t = current else { return }
         var info = nowPlayingInfo
-        info[MPMediaItemPropertyTitle] = t.title
-        info[MPMediaItemPropertyArtist] = t.allArtists
+        info[MPMediaItemPropertyTitle] = t.name
+        info[MPMediaItemPropertyArtist] = t.artistText
         info[MPMediaItemPropertyAlbumTitle] = t.album
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = time
         info[MPMediaItemPropertyPlaybackDuration] = total
@@ -1173,24 +1211,14 @@ final class AudioPlayer: ObservableObject {
         guard !artworkURLs.isEmpty else { return }
 
         Task {
-            for url in artworkURLs {
-                var req = URLRequest(url: url)
-                req.timeoutInterval = 8
-                if let t = API.shared.token { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
-
-                guard let (data, response) = try? await Net.session.data(for: req),
-                      let http = response as? HTTPURLResponse,
-                      (200...299).contains(http.statusCode),
-                      let img = UIImage(data: data) else { continue }
-
-                let art = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
-                var info = self.nowPlayingInfo
-                info[MPMediaItemPropertyArtwork] = art
-                self.nowPlayingInfo = info
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-                await ActivityManager.shared.updateImage(data)
-                return
-            }
+            guard let data = await ImageDiskCache.fetch(artworkURLs, token: API.shared.token, timeout: 8),
+                  let img = UIImage(data: data) else { return }
+            let art = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            var info = self.nowPlayingInfo
+            info[MPMediaItemPropertyArtwork] = art
+            self.nowPlayingInfo = info
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            await ActivityManager.shared.updateImage(data)
         }
     }
 }

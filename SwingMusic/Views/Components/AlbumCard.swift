@@ -42,6 +42,8 @@ extension View {
                 PlaylistDetailView(id: $0.id, name: $0.name, playlist: $0).zoomTransition("playlist-\($0.id)", in: ns)
             }
             .navigationDestination(for: MusicCollection.self) { CollectionDetailView(collection: $0) }
+            .navigationDestination(for: WorkRoute.self) { WorkDetailView(route: $0) }
+            .navigationDestination(for: PersonWorksRoute.self) { PersonWorksView(person: $0.person) }
             .navigationDestination(for: Folder.self) { FolderBrowserView(path: $0.path, title: $0.name) }
             .navigationDestination(for: Mix.self) {
                 MixDetailView(mix: $0).zoomTransition("mix-\($0.id)", in: ns)
@@ -169,6 +171,41 @@ struct PlaylistCard: View {
     }
 }
 
+// A work's card, as the web client draws it: a tile in the composer's colour with the tile's label
+// at the top and its mark, or the work's nickname, at the bottom.
+struct WorkCard: View {
+    let work: WorkCardItem
+    var size: CGFloat = 150
+    var kind: CardKind? = nil
+
+    var body: some View {
+        let colors = ClassicalTint.colors(work.tint)
+        let alias = [work.nickname, work.subtitle].compactMap { $0 }.first { !$0.isEmpty }
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text((work.label ?? "").uppercased())
+                    .font(.system(size: size * 0.065, weight: .semibold))
+                    .tracking(size * 0.065 * 0.12)
+                    .foregroundStyle(colors.label)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Text(alias ?? work.mark ?? "")
+                    .font(.system(size: size * (alias == nil ? 0.22 : 0.13), design: .serif))
+                    .foregroundStyle(Color(red: 0.95, green: 0.93, blue: 0.89))
+                    .lineLimit(alias == nil ? 1 : 3)
+                    .minimumScaleFactor(alias == nil ? 0.5 : 1)
+            }
+            .padding(size * 0.08)
+            .frame(width: size, height: size, alignment: .topLeading)
+            .background(colors.fill, in: .rect(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(colors.label.opacity(0.16), lineWidth: 0.5) }
+            .accessibilityHidden(true)
+            CardCaption(kind: kind, title: work.name, subtitle: work.byline, titleLines: 2)
+        }
+        .frame(width: size, alignment: .leading)
+    }
+}
+
 struct CollectionCard: View {
     let collection: MusicCollection
     var size: CGFloat = 150
@@ -228,6 +265,7 @@ struct CardKind: View, Equatable {
         case .playlist, .favorites, .library: .green
         case .mix: .brown
         case .artist, .collection: .purple
+        case .work: .indigo
         }
     }
 
