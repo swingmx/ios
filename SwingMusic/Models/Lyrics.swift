@@ -1,9 +1,19 @@
 import Foundation
 
-struct ServerLyricLine: Codable {
+struct ServerLyricWord: Codable {
     let text: String
     let time: Double
 }
+
+struct ServerLyricLine: Codable {
+    let text: String
+    let time: Double
+    var words: [ServerLyricWord]? = nil
+    var end: Double? = nil
+}
+
+let preferWordByWordKey = "preferWordByWordLyrics"
+private var preferWordByWord: Bool { UserDefaults.standard.bool(forKey: preferWordByWordKey) }
 
 enum LyricsContent: Codable {
     case string(String)
@@ -15,6 +25,8 @@ enum LyricsContent: Codable {
             self = .string(s)
         } else if let l = try? container.decode([ServerLyricLine].self) {
             self = .lines(l)
+        } else if let l = try? container.decode([String].self) {
+            self = .string(l.joined(separator: "\n"))
         } else {
             self = .string("")
         }
@@ -25,6 +37,7 @@ struct LyricsResponse: Codable {
     let lyrics: LyricsContent?
     let synced: Bool?
     let copyright: String?
+    var unsynced: [String]? = nil
 }
 
 struct LyricWord: Identifiable, Hashable {
@@ -39,6 +52,8 @@ struct LyricLine: Identifiable {
     let time: Double
     let text: String
     var words: [LyricWord]? = nil
+    // when the last word stops, if the lyrics say
+    var end: Double? = nil
 }
 
 struct ParsedLyrics {
@@ -47,13 +62,8 @@ struct ParsedLyrics {
     let copyright: String?
 }
 
-struct LRCLibResponse: Codable {
-    let syncedLyrics: String?
-    let plainLyrics: String?
-}
-
 func parseLyrics(_ response: LyricsResponse, trackDuration: Int? = nil, wordByWordForUnsynced: Bool = false) -> ParsedLyrics {
-    guard let content = response.lyrics else {
+    guard let content = response.lyrics ?? response.unsynced.map({ .string($0.joined(separator: "\n")) }) else {
         print("💡 Parse: Rohdaten sind nil.")
         return ParsedLyrics(lines: [], synced: false, copyright: nil)
     }
@@ -122,7 +132,16 @@ func parseLyrics(_ response: LyricsResponse, trackDuration: Int? = nil, wordByWo
                 .replacingOccurrences(of: #"\[\d{1,2}:\d{2}(?:[\.:,]\d{1,3})?\]"#, with: "", options: .regularExpression, range: nil)
                 .trimmingCharacters(in: .whitespaces)
 
-            return LyricLine(time: lineTime, text: cleanText, words: lineWords)
+            if let words = sl.words, !words.isEmpty {
+                lineWords = words.map {
+                    LyricWord(time: isMs ? $0.time / 1000.0 : $0.time,
+                              text: $0.text.trimmingCharacters(in: .whitespaces),
+                              hasSpace: $0.text.hasSuffix(" "))
+                }
+            }
+
+            return LyricLine(time: lineTime, text: cleanText, words: preferWordByWord ? lineWords : nil,
+                             end: sl.end.map { isMs ? $0 / 1000.0 : $0 })
         }
         return ParsedLyrics(lines: lines, synced: response.synced ?? true, copyright: response.copyright)
 
@@ -256,7 +275,7 @@ func parseLRC(_ response: LyricsResponse) -> ParsedLyrics {
             .replacingOccurrences(of: #"\[\d{1,2}:\d{2}(?:[\.:,]\d{1,3})?\]"#, with: "", options: .regularExpression, range: nil)
             .trimmingCharacters(in: .whitespaces)
 
-        lines.append(LyricLine(time: lineTime, text: cleanText, words: lineWords))
+        lines.append(LyricLine(time: lineTime, text: cleanText, words: preferWordByWord ? lineWords : nil))
     }
 
     lines.sort { $0.time < $1.time }

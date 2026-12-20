@@ -62,12 +62,17 @@ enum TrackMenuRules {
 
 struct TrackRow: View {
     let track: Track
-    @Environment(\.trackListContext) private var listContext
     @ObservedObject var downloadManager = DownloadManager.shared
     var num: Int? = nil
     var active: Bool = false
     var showArt: Bool = true
     var onTap: () -> Void
+
+    // Sizes at the default text size, scaled with the user's text size setting. The .body and
+    // .subheadline styles also scale but start a point larger, which made rows feel oversized.
+    @ScaledMetric(relativeTo: .body) private var titleSize: CGFloat = 16
+    @ScaledMetric(relativeTo: .subheadline) private var detailSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .body) private var numberSize: CGFloat = 15
 
     var body: some View {
         HStack(spacing: 12) {
@@ -79,7 +84,7 @@ struct TrackRow: View {
                                 NowPlayingIndicator(color: .appAccent)
                             } else {
                                 Text("\(n)")
-                                    .font(.body.monospacedDigit())
+                                    .font(.system(size: numberSize, weight: .medium).monospacedDigit())
                                     .foregroundStyle(.secondary)
                                     .fixedSize()
                             }
@@ -100,64 +105,27 @@ struct TrackRow: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(track.title)
-                            .font(.body)
+                            .font(.system(size: titleSize))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .explicitBadge(track.isExplicit)
                         HStack(spacing: 4) {
                             downloadIndicator
                             Text(track.allArtists)
-                                .font(.subheadline)
+                                .font(.system(size: detailSize))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
                     }
 
                     Spacer(minLength: 8)
-
-                    Text(track.duration.mmss)
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
             Menu {
-                Button { AudioPlayer.shared.addNext(track) } label: {
-                    Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
-                }
-                Divider()
-                if TrackMenuRules.showsViewAlbum(track, in: listContext) {
-                    Button { state.navigationTarget = .album(Album(stub: track.albumhash, title: track.album, image: track.image, date: track.date, albumartists: track.albumartists)) } label: { Label("View Album", systemImage: "square.stack") }
-                }
-                switch TrackMenuRules.artistEntry(track, in: listContext) {
-                case .hidden:
-                    EmptyView()
-                case .single(let a):
-                    Button { viewArtist(a) } label: { Label("View Artist", systemImage: "music.mic") }
-                case .list(let artists, let current):
-                    Menu {
-                        ForEach(artists, id: \.artisthash) { a in
-                            Button(a.name) { viewArtist(a) }
-                                .disabled(a.artisthash == current)
-                        }
-                    } label: { Label("View Artist", systemImage: "music.mic") }
-                }
-                Button { state.requestedTrackForPlaylist = track } label: { Label("Add to Playlist", systemImage: "text.badge.plus") }
-                if TrackMenuRules.showsGoToFolder(track, in: listContext) {
-                    let parent = TrackMenuRules.folder(of: track)
-                    Button {
-                        let name = (parent as NSString).lastPathComponent
-                        state.navigationTarget = .folder(Folder(path: parent, name: name.isEmpty ? parent : name))
-                    } label: { Label("Go to Folder", systemImage: "folder") }
-                }
-                Divider()
-                if DownloadManager.shared.isDownloaded(track) {
-                    Button(role: .destructive) { DownloadManager.shared.removeDownload(track) } label: { Label("Remove Download", systemImage: "trash") }
-                } else {
-                    Button { DownloadManager.shared.download(track) } label: { Label("Download", systemImage: "arrow.down.circle") }
-                }
+                TrackMenuItems(track: track)
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .bold))
@@ -165,8 +133,10 @@ struct TrackRow: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
+            // rows low on screen open upward, and iOS would list the items bottom to top
+            .menuOrder(.fixed)
         }
-        .padding(.horizontal, 16).padding(.vertical, 8)
+        .padding(.horizontal, DetailLayout.inset).padding(.vertical, 8)
         .pullActions(
             leading: PullAction(label: "Add to queue", icon: "text.badge.plus", armedColor: .green) {
                 AudioPlayer.shared.addLast(track)
@@ -176,10 +146,6 @@ struct TrackRow: View {
     }
 
     @Environment(AppState.self) var state
-
-    private func viewArtist(_ a: TrackArtist) {
-        state.navigationTarget = .artist(Artist(stub: a.artisthash, name: a.name))
-    }
 
     private var favoritePullAction: PullAction {
         let isFavorite = state.isTrackFavorite(track)
@@ -199,10 +165,8 @@ struct TrackRow: View {
             Image(systemName: "arrow.down.circle.dotted")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
-        case .downloading(let progress):
-            DownloadRing(progress: progress)
-                .frame(width: 10, height: 10)
-                .animation(.linear(duration: 0.2), value: progress)
+        case .downloading:
+            TrackDownloadRing(hash: track.trackhash)
         case .failed:
             Image(systemName: "exclamationmark.circle.fill")
                 .font(.system(size: 10))
@@ -217,18 +181,97 @@ struct TrackRow: View {
     }
 }
 
+private struct TrackDownloadRing: View {
+    let hash: String
+    @ObservedObject private var store = DownloadProgress.shared
+
+    var body: some View {
+        let progress = store.values[hash] ?? 0
+        DownloadRing(progress: progress)
+            .frame(width: 10, height: 10)
+            .animation(.linear(duration: 0.2), value: progress)
+    }
+}
+
+// A track's menu, shared by track rows, search results and the now playing screen.
+struct TrackMenuItems: View {
+    let track: Track
+    var showsPlayNext = true
+    // the now playing screen shows its own playlist sheet; elsewhere the app's one opens
+    var onAddToPlaylist: (() -> Void)? = nil
+    @Environment(\.trackListContext) private var listContext
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        if showsPlayNext {
+            Button { AudioPlayer.shared.addNext(track) } label: {
+                Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
+            }
+            Divider()
+        }
+        if TrackMenuRules.showsViewAlbum(track, in: listContext) {
+            Button { state.navigationTarget = .album(Album(stub: track.albumhash, title: track.album, image: track.image, date: track.date, albumartists: track.albumartists)) } label: { Label("View Album", systemImage: "square.stack") }
+        }
+        switch TrackMenuRules.artistEntry(track, in: listContext) {
+        case .hidden:
+            EmptyView()
+        case .single(let a):
+            Button { viewArtist(a) } label: { Label("View Artist", systemImage: "music.mic") }
+        case .list(let artists, let current):
+            Menu {
+                ForEach(artists, id: \.artisthash) { a in
+                    Button(a.name) { viewArtist(a) }
+                        .disabled(a.artisthash == current)
+                }
+            } label: { Label("View Artist", systemImage: "music.mic") }
+        }
+        Button {
+            if let onAddToPlaylist { onAddToPlaylist() } else { state.requestedTrackForPlaylist = track }
+        } label: { Label("Add to Playlist", systemImage: "text.badge.plus") }
+        if TrackMenuRules.showsGoToFolder(track, in: listContext) {
+            let parent = TrackMenuRules.folder(of: track)
+            Button {
+                let name = (parent as NSString).lastPathComponent
+                state.navigationTarget = .folder(Folder(path: parent, name: name.isEmpty ? parent : name))
+            } label: { Label("Go to Folder", systemImage: "folder") }
+        }
+        Divider()
+        if DownloadManager.shared.isDownloaded(track) {
+            Button(role: .destructive) { DownloadManager.shared.removeDownload(track) } label: { Label("Remove Download", systemImage: "trash") }
+        } else if isDownloading {
+            Button(role: .destructive) { DownloadManager.shared.cancel(track) } label: { Label("Cancel Download", systemImage: "xmark.circle") }
+        } else {
+            Button { DownloadManager.shared.download(track) } label: { Label("Download", systemImage: "arrow.down.circle") }
+        }
+    }
+
+    private var isDownloading: Bool {
+        switch DownloadManager.shared.downloads[track.trackhash] {
+        case .queued, .downloading: true
+        default: false
+        }
+    }
+
+    private func viewArtist(_ a: TrackArtist) {
+        state.navigationTarget = .artist(Artist(stub: a.artisthash, name: a.name))
+    }
+}
+
 // The playing track's marker: the system waveform, moving while audio plays and still when paused.
 // Only the active row creates one, so only that row follows the player's state.
 struct NowPlayingIndicator: View {
     var color: Color = .accentColor
-    @ObservedObject private var player = AudioPlayer.shared
+    @State private var playing = AudioPlayer.shared.playing
+    @Environment(AppState.self) private var state
 
     var body: some View {
         Image(systemName: "waveform")
             .font(.body.weight(.semibold))
             .foregroundStyle(color)
-            .symbolEffect(.variableColor.iterative.dimInactiveLayers, options: .repeating, isActive: player.playing)
-            .accessibilityLabel(player.playing ? "Now playing" : "Paused")
+            // Covered by the full player it still redraws every frame, so it rests while the player is open.
+            .symbolEffect(.variableColor.iterative.dimInactiveLayers, options: .repeating, isActive: playing && !state.showPlayer)
+            .accessibilityLabel(playing ? "Now playing" : "Paused")
+            .onReceive(AudioPlayer.shared.$playing.removeDuplicates()) { playing = $0 }
     }
 }
 

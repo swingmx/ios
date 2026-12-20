@@ -14,7 +14,8 @@ struct ArtistOfflineStoreTests {
 
         #expect(detail.artist.name == "The Beatles")
         #expect(detail.tracks.map(\.trackhash) == ["t2", "t1"])
-        #expect(detail.stats?.first?.value == "12")
+        #expect(detail.listening?.playcount == 12)
+        #expect(detail.listening?.topAlbum?.title == "Help!")
         #expect(detail.albumSections.map(\.title) == ["Albums", "Singles & EPs", "Compilations"])
         #expect(detail.albumSections.first?.albums.first?.albumhash == "al1")
     }

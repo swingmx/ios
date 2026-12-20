@@ -11,9 +11,7 @@ extension PlayerStore {
     private var p: AudioPlayer { AudioPlayer.shared }
 
     var duration: TimeInterval { p.total }
-    var isLoading: Bool { false }
-    var volume: Double { Double(p.volume) }
-    func setVolume(_ value: Double) { p.volume = Float(value) }
+    var isLoading: Bool { handingOff }
     func togglePlayback() { p.toggle() }
     func next() async { p.next() }
     func previous() async { p.prev() }
@@ -44,27 +42,41 @@ extension PlayerStore {
 
     func playFromQueue(at index: Int) async { p.jump(to: index) }
 
-    func moveUpcomingQueueItems(fromOffsets source: IndexSet, toOffset destination: Int) {
-        let base = p.index + 1
-        guard base < p.queue.count else { return }
-        var upcoming = Array(p.queue[base...])
-        upcoming.move(fromOffsets: source, toOffset: destination)
-        p.queue.replaceSubrange(base..., with: upcoming)
+    // `to` as in Array.move; a track can pass the current one, which keeps playing.
+    func moveQueueItem(from: Int, to: Int) {
+        let c = p.index
+        guard p.queue.indices.contains(from), from != c, (0 ... p.queue.count).contains(to) else { return }
+        RemoteControl.shared.move(from: from, to: to)
+        var q = p.queue
+        q.move(fromOffsets: [from], toOffset: to)
+        setQueue(q, index: Self.indexAfterMove(current: c, from: from, to: to))
+    }
+
+    nonisolated static func indexAfterMove(current c: Int, from: Int, to: Int) -> Int {
+        c - (from < c ? 1 : 0) + (to <= c ? 1 : 0)
+    }
+
+    func removeQueueItem(at i: Int) {
+        let c = p.index
+        guard p.queue.indices.contains(i), i != c else { return }
+        RemoteControl.shared.remove(at: i)
+        var q = p.queue
+        q.remove(at: i)
+        setQueue(q, index: i < c ? c - 1 : c)
+    }
+
+    // The list's copy updates now, not on the next run loop pass: a late update after a drop crashed the list.
+    private func setQueue(_ q: [Track], index: Int) {
+        p.queue = q
+        p.index = index
+        queueTracks = q
+        queueIndex = index
     }
 
     func addToPlaybackQueue(_ song: Song) {
-        p.queue.append(song)
+        p.addLast(song)
     }
 
-    var isAutoplayEnabled: Bool { autoplayOn }
-    func toggleAutoplay() { p.autoplay.toggle() }
-    var isAutoMixEnabled: Bool { autoMixOn }
-    func toggleAutoMix() {
-        p.crossfadeDuration = p.crossfadeDuration > 0 ? 0 : 6
-    }
-    var isAutoMixTransitioning: Bool { false }
-    var autoMixTransitionProgress: Double? { nil }
-    var autoMixIncomingSongName: String? { nil }
     var isHeartModeActive: Bool { false }
     func disableHeartMode() {}
     var isListenTogetherSessionActive: Bool { false }
@@ -80,7 +92,6 @@ extension AppSettings {
     var lyricsStyle: LyricsStyle { .appleMusic }
     var playerBackgroundStyle: PlayerBackgroundStyle { .flowingLight }
     var playerScreenAwakeMode: PlayerScreenAwakeMode { .lyrics }
-    var playerVolumeControlMode: PlayerVolumeControlMode { .independent }
     var shrinksPausedArtwork: Bool { true }
     var appleMusicLyricsInterfaceAutoHideDelay: Double { 5.0 }
     var beatNetDebugEnabled: Bool { false }

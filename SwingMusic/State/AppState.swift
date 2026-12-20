@@ -35,8 +35,30 @@ final class AppState {
     let scroll = ScrollTracker.shared
     var authed = false {
         // Plays made while logged out were waiting for a session to send them with.
-        didSet { if authed, !oldValue { Task { await ScrobbleQueue.shared.flush() } } }
+        didSet {
+            if authed, !oldValue {
+                Task { await ScrobbleQueue.shared.flush() }
+                Task { await loadUser() }
+                RemoteControl.shared.start()
+            }
+        }
     }
+    // Saved to UserDefaults. The previous image file is removed when the image changes.
+    var user: User? {
+        didSet {
+            if let user, let data = try? JSONEncoder().encode(user) {
+                UserDefaults.standard.set(data, forKey: Self.userKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.userKey)
+            }
+
+            if let old = oldValue?.image, !old.isEmpty, old != user?.image, let url = API.shared.userImg(old) {
+                ImageDiskCache.removeOffline(for: url)
+            }
+        }
+    }
+    var hasUserImage: Bool { !(user?.image ?? "").isEmpty }
+    private static let userKey = "currentUser"
     var tab: Tab = .home
     var accent: Color = .white
 
@@ -47,6 +69,7 @@ final class AppState {
     var allArtists: [Artist] = []
     var allPlaylists: [Playlist] = []
     var favTracks: [Track] = []
+    var favRecents: [RecentFavorite] = []
     var favAlbums: [Album] = []
     var favArtists: [Artist] = []
 
@@ -99,6 +122,9 @@ final class AppState {
         case album(Album)
         case artist(Artist)
         case folder(Folder)
+        case playlist(Playlist)
+        case mix(Mix)
+        case collection(MusicCollection)
     }
 
     var navigationTarget: NavTarget?
@@ -130,6 +156,9 @@ final class AppState {
             .sink { [weak self] _ in self?.keyboardVisible = false }
             .store(in: &bag)
         authed = API.shared.authed
+        if authed, let data = UserDefaults.standard.data(forKey: Self.userKey) {
+            user = try? JSONDecoder().decode(User.self, from: data)
+        }
         player.$current
             .removeDuplicates()
             .sink { [weak self] t in
@@ -171,9 +200,16 @@ final class AppState {
     }
 
     func logout() {
+        RemoteControl.shared.stop()
         API.shared.logout()
         authed = false
+        user = nil
         Task { await ActivityManager.shared.end() }
+    }
+
+    func loadUser() async {
+        do { user = try await API.shared.currentUser() } catch { print("Error loaded user: \(error)") }
+        await API.shared.loadCapabilities()
     }
 
     func loadHome() async {
@@ -200,31 +236,9 @@ final class AppState {
     func shuffleLibrary() async {
         guard !shufflingLibrary else { return }
         shufflingLibrary = true
-        let albums = ((try? await API.shared.albums(limit: 5000))?.items ?? allAlbums).shuffled()
-        guard !albums.isEmpty else { shufflingLibrary = false; return }
-
-        let batchN = min(8, albums.count)
-        var initial: [Track] = []
-        await withTaskGroup(of: [Track].self) { group in
-            for a in albums.prefix(batchN) {
-                group.addTask { (try? await API.shared.album(a.albumhash))?.tracks ?? [] }
-            }
-            for await ts in group { initial.append(contentsOf: ts) }
-        }
-        initial.shuffle()
+        let tracks = (try? await API.shared.randomTracks()) ?? []
         shufflingLibrary = false
-        guard !initial.isEmpty else { return }
-
-        player.playAll(initial, source: .none)
-        player.shuffle = true
-
-        let rest = Array(albums.dropFirst(batchN))
-        Task { [weak self] in
-            for a in rest {
-                let ts = (try? await API.shared.album(a.albumhash))?.tracks ?? []
-                if !ts.isEmpty { self?.player.enqueueInterleaved(ts) }
-            }
-        }
+        player.playAll(tracks, shuffled: true, source: .library)
     }
 
     var homeSections: [HomeSection] = []
@@ -242,13 +256,16 @@ final class AppState {
             let rawItems = (sec["items"] as? [[String: Any]]) ?? []
 
             var items: [HomeItem] = []
+            var labels: [String: String] = [:]
             for raw in rawItems {
                 guard let type = raw["type"] as? String,
                       let itemObj = raw["item"],
                       let itemData = try? JSONSerialization.data(withJSONObject: itemObj) else { continue }
-                if let item = HomeItem.decode(type: type, json: itemData) { items.append(item) }
+                guard let item = HomeItem.decode(type: type, json: itemData) else { continue }
+                items.append(item)
+                if let help = (itemObj as? [String: Any])?["help_text"] as? String, !help.isEmpty { labels[item.id] = help }
             }
-            if !items.isEmpty { result.append(HomeSection(id: key, title: title, description: description, items: items)) }
+            if !items.isEmpty { result.append(HomeSection(id: key, title: title, description: description, items: items, labels: labels)) }
         }
         homeSections = result
     }
@@ -282,6 +299,7 @@ final class AppState {
         favArtists = (await artistsPage)?.artists ?? []
 
         if let s = await summary {
+            favRecents = s.recents ?? []
             favTracksTotal = s.count.tracks
             favAlbumsTotal = s.count.albums
             favArtistsTotal = s.count.artists
@@ -420,6 +438,15 @@ final class AppState {
         favArtists.append(contentsOf: page.artists.filter { !existing.contains($0.artisthash) })
     }
 
+    func prefetchPlaylistImages() {
+        let cell = PlaylistImageGrid.thumbnailSizes(forCell: 22, scale: UITraitCollection.current.displayScale).first ?? "small"
+        let urls = allPlaylists.flatMap { pl -> [URL] in
+            if let img = pl.customImage { return API.shared.playlistImg(img).map { [$0] } ?? [] }
+            return (pl.images ?? []).prefix(4).compactMap { $0.image.flatMap { API.shared.img($0, size: cell) } }
+        }
+        ImageDiskCache.prefetch(urls, token: API.shared.token)
+    }
+
     func loadPlaylists() async {
         do {
             let res = try await API.shared.playlists()
@@ -448,10 +475,9 @@ final class AppState {
     }
 
     @ObservationIgnored private var lyricsTask: Task<Void, Never>?
-    @ObservationIgnored private var lyricsTrackHash: String?
+    @ObservationIgnored private(set) var lyricsTrackHash: String?
 
-    // Lyrics are only fetched when something shows them: the lyrics view asks for them when its own
-    // word-by-word search comes up empty or slow. A track change cancels a search still running.
+    // Lyrics are only fetched when something shows them. A track change cancels a search still running.
     func loadLyrics(for track: Track) {
         guard track.trackhash == player.current?.trackhash, lyricsTrackHash != track.trackhash else { return }
         lyricsTask?.cancel()
@@ -471,9 +497,6 @@ final class AppState {
     }
 
     private func fetchLyrics(for track: Track) async {
-        let musixmatchTask = wordByWordTask(for: track)
-        defer { if Task.isCancelled { musixmatchTask?.cancel() } }
-
         var parsed: ParsedLyrics?
 
         let localLyrics = DownloadManager.shared.localLyricsURL(for: track)
@@ -487,12 +510,6 @@ final class AppState {
                 }
             } catch {
                 print("❌ Sync: Fehler beim Laden lokaler Lyrics: \(error)")
-            }
-        }
-
-        if parsed == nil {
-            if let wbw = await fetchWBWLyrics(for: track) {
-                parsed = wbw
             }
         }
 
@@ -513,36 +530,17 @@ final class AppState {
         }
 
         if parsed == nil || parsed?.synced == false {
-            print("🔍 Sync: \(parsed == nil ? "Keine Lyrics" : "Nur unsynced Lyrics") gefunden. Versuche Plugin/lrclib Suche...")
             do {
-                if parsed == nil {
-                     let serverSearchResponse = try await API.shared.fetchLyricsFromServer(
-                        hash: track.trackhash,
-                        title: track.title,
-                        artist: track.artist,
-                        album: track.album,
-                        path: track.filepath
-                    )
-                    let serverSearchLyrics = parseLyrics(serverSearchResponse, trackDuration: track.duration, wordByWordForUnsynced: false)
-                    if !serverSearchLyrics.lines.isEmpty {
-                        parsed = serverSearchLyrics
-                    }
-                }
-
-                if parsed == nil || parsed?.synced == false {
-                    let remote = try await API.shared.fallbackLyrics(
-                        artist: track.artist,
-                        title: track.title,
-                        album: track.album,
-                        duration: track.duration
-                    )
-                    let fallback = parseLyrics(remote, trackDuration: track.duration, wordByWordForUnsynced: false)
-                    if fallback.synced {
-                        print("✨ Sync: lrclib hat SYNCED Lyrics geliefert!")
-                        parsed = fallback
-                    } else if parsed == nil && !fallback.lines.isEmpty {
-                        parsed = fallback
-                    }
+                let response = try await API.shared.fetchLyricsFromServer(
+                    hash: track.trackhash,
+                    title: track.title,
+                    artist: track.artist,
+                    album: track.album,
+                    path: track.filepath
+                )
+                let found = parseLyrics(response, trackDuration: track.duration, wordByWordForUnsynced: false)
+                if !found.lines.isEmpty, found.synced || parsed == nil {
+                    parsed = found
                 }
             } catch {
                 print("❌ Sync: Fehler bei Fallback-Suche: \(error.localizedDescription)")
@@ -553,119 +551,16 @@ final class AppState {
         lyrics = parsed
         loadingLyrics = false
 
-        await upgradeToWordByWord(for: track, task: musixmatchTask)
-    }
+        let hasWords = parsed?.lines.contains { $0.words?.isEmpty == false } ?? false
+        guard UserDefaults.standard.bool(forKey: preferWordByWordKey), parsed?.synced == true, !hasWords,
+              let response = try? await API.shared.fetchLyricsFromServer(
+                  hash: track.trackhash, title: track.title, artist: track.artist,
+                  album: track.album, path: track.filepath, wbw: true
+              ) else { return }
 
-    private func wordByWordTask(for track: Track) -> Task<String?, Never>? {
-        guard UserDefaults.standard.object(forKey: "musixmatchWordByWord") as? Bool ?? true else {
-            return nil
-        }
-        return Task {
-            await MusixmatchLyrics.shared.richsyncLRC(
-                title: track.title,
-                artist: track.artist,
-                album: track.album,
-                duration: track.duration
-            )
-        }
-    }
-
-    private func upgradeToWordByWord(
-        for track: Track,
-        task: Task<String?, Never>?
-    ) async {
-        guard let task else { return }
-        if let current = lyrics, current.lines.contains(where: { ($0.words?.count ?? 0) > 1 }) {
-            task.cancel()
-            return
-        }
-
-        let lrc = await task.value
-        guard let lrc else { return }
-        guard !Task.isCancelled, lyricsTrackHash == track.trackhash else { return }
-
-        let parsed = parseLyrics(
-            LyricsResponse(lyrics: .string(lrc), synced: true, copyright: "Lyrics by Musixmatch"),
-            trackDuration: track.duration
-        )
-        guard !parsed.lines.isEmpty else { return }
-
-        if let reference = lyrics, reference.synced, reference.lines.count >= 4 {
-            if let shift = Self.timeShift(from: parsed, to: reference) {
-                if abs(shift) > 0.05 {
-                    print("↔️ Musixmatch: um \(String(format: "%.2f", shift)) s ausgerichtet.")
-                    lyrics = Self.shifted(parsed, by: shift)
-                    syncLyric(player.time)
-                    return
-                }
-            } else if let mine = reference.lines.first?.time,
-                      let theirs = parsed.lines.first?.time,
-                      abs(mine - theirs) > 2 {
-                print("⚠️ Musixmatch: andere Fassung (\(theirs)s statt \(mine)s) — verworfen.")
-                return
-            }
-        }
-
-        lyrics = parsed
-        syncLyric(player.time)
-    }
-
-    private static func timeShift(
-        from candidate: ParsedLyrics,
-        to reference: ParsedLyrics
-    ) -> TimeInterval? {
-        func key(_ text: String) -> String {
-            String(
-                text.lowercased()
-                    .filter { $0.isLetter || $0.isNumber }
-                    .prefix(10)
-            )
-        }
-
-        var referenceTimes: [String: TimeInterval] = [:]
-        for line in reference.lines {
-            let k = key(line.text)
-            guard k.count >= 6 else { continue }
-            if referenceTimes[k] == nil { referenceTimes[k] = line.time }
-        }
-
-        var deltas: [TimeInterval] = []
-        for line in candidate.lines {
-            let k = key(line.text)
-            guard k.count >= 6, let referenceTime = referenceTimes[k] else { continue }
-            deltas.append(referenceTime - line.time)
-        }
-
-        guard deltas.count >= 3 else { return nil }
-        deltas.sort()
-        let median = deltas[deltas.count / 2]
-
-        let agreeing = deltas.filter { abs($0 - median) <= 0.5 }.count
-        guard Double(agreeing) / Double(deltas.count) >= 0.7 else { return nil }
-        return median
-    }
-
-    private static func shifted(
-        _ lyrics: ParsedLyrics,
-        by shift: TimeInterval
-    ) -> ParsedLyrics {
-        ParsedLyrics(
-            lines: lyrics.lines.map { line in
-                LyricLine(
-                    time: max(line.time + shift, 0),
-                    text: line.text,
-                    words: line.words?.map {
-                        LyricWord(
-                            time: max($0.time + shift, 0),
-                            text: $0.text,
-                            hasSpace: $0.hasSpace
-                        )
-                    }
-                )
-            },
-            synced: lyrics.synced,
-            copyright: lyrics.copyright
-        )
+        let found = parseLyrics(response, trackDuration: track.duration)
+        guard !found.lines.isEmpty, !Task.isCancelled, lyricsTrackHash == track.trackhash else { return }
+        lyrics = found
     }
 
     func forceSearchLyrics() async {
@@ -674,13 +569,6 @@ final class AppState {
         lyrics = nil
 
         print("🔍 Force: Manuelle Server-Suche gestartet für \(track.title)")
-
-        if let wbw = await fetchWBWLyrics(for: track) {
-            self.lyrics = wbw
-            print("✨ Force: Word-by-Word LRC erfolgreich geladen.")
-            loadingLyrics = false
-            return
-        }
 
         do {
             let res = try await API.shared.fetchLyricsFromServer(
@@ -691,51 +579,11 @@ final class AppState {
                 path: track.filepath
             )
             let parsed = parseLyrics(res, trackDuration: track.duration)
-            if !parsed.lines.isEmpty {
-                self.lyrics = parsed
-                print("✨ Force: Lyrics vom Server gefunden.")
-            } else {
-                let remote = try await API.shared.fallbackLyrics(
-                    artist: track.artist,
-                    title: track.title,
-                    album: track.album,
-                    duration: track.duration
-                )
-                let fallback = parseLyrics(remote, trackDuration: track.duration)
-                self.lyrics = fallback.lines.isEmpty ? nil : fallback
-                print("✨ Force: local fallback genutzt.")
-            }
+            self.lyrics = parsed.lines.isEmpty ? nil : parsed
         } catch {
             print("❌ Force: Fehler bei manueller Suche: \(error)")
         }
         loadingLyrics = false
-    }
-
-    private func fetchWBWLyrics(for track: Track) async -> ParsedLyrics? {
-        let wbwURL = "\(API.shared.base)/\(track.trackhash).wbw.lrc"
-        guard let url = URL(string: wbwURL) else { return nil }
-
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 5.0
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        if let token = API.shared.token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-
-        do {
-            let (data, resp) = try await Net.session.data(for: req)
-            if let h = resp as? HTTPURLResponse, h.statusCode == 200 {
-                let ct = h.value(forHTTPHeaderField: "Content-Type") ?? ""
-                if !ct.hasPrefix("audio/") && data.count < 1_000_000 {
-                    if let content = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .ascii), content.contains("[") {
-                        print("✨ Sync: Word-by-Word LRC geladen (\(data.count) bytes)")
-                        let wbw = parseLyrics(LyricsResponse(lyrics: .string(content), synced: true, copyright: nil), trackDuration: track.duration, wordByWordForUnsynced: false)
-                        return wbw.lines.isEmpty ? nil : wbw
-                    }
-                }
-            }
-        } catch {
-            print("❌ Sync: WBW fetch fehlgeschlagen: \(error)")
-        }
-        return nil
     }
 
     private func syncLyric(_ t: Double) {

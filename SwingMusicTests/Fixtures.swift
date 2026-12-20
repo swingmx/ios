@@ -29,7 +29,10 @@ enum Fixtures {
         "compilations": [{"albumhash": "al3", "title": "1", "image": "al1.webp"}],
         "artistname": "The Beatles"
       },
-      "stats": [{"cssclass": "played", "value": "12", "text": "plays"}]
+      "listening": {"playduration": 7200, "playcount": 12, "lastplayed": 1700000000, "lastplayed_ago": "2 days ago",
+                    "rank": {"position": 3, "total": 40, "of": "artists"},
+                    "top_album": {"albumhash": "al1", "title": "Help!", "image": "al1.webp", "artist": "The Beatles", "playduration": 3600},
+                    "top_track": {"trackhash": "t2", "title": "Help!", "image": "al1.webp", "playduration": 1800}}
     }
     """.utf8)
 

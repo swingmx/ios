@@ -29,6 +29,19 @@ enum ImageDiskCache {
         return nil
     }
 
+    static func prefetch(_ urls: [URL], token: String?) {
+        Task.detached(priority: .utility) {
+            for url in urls where !FileManager.default.fileExists(atPath: browseDir.appendingPathComponent(key(for: url)).path)
+                && !hasOffline(for: url) {
+                var req = URLRequest(url: url)
+                if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+                guard let (data, resp) = try? await Net.session.data(for: req),
+                      (resp as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? false else { continue }
+                storeBrowse(data, for: url)
+            }
+        }
+    }
+
     static func storeBrowse(_ data: Data, for url: URL) {
         try? data.write(to: browseDir.appendingPathComponent(key(for: url)), options: .atomic)
     }
@@ -213,6 +226,51 @@ struct AlbumCover: View {
             blurhash: album.blurhash,
             placeholderColor: album.color)
             .frame(width: size, height: size)
+    }
+}
+
+struct UserAvatar: View {
+    @Environment(AppState.self) var state
+    var size: CGFloat
+    var photoSize: CGFloat? = nil
+    var symbol = "person.crop.circle"
+
+    @State private var photo: UIImage?
+
+    private var url: URL? {
+        guard state.hasUserImage, let image = state.user?.image else { return nil }
+        return API.shared.userImg(image)
+    }
+
+    var body: some View {
+        let frame = url == nil ? size : (photoSize ?? size)
+        Group {
+            if let photo, url != nil {
+                Image(uiImage: photo).resizable().scaledToFill()
+                    .frame(width: frame, height: frame)
+                    .clipShape(Circle())
+            } else {
+                Image(systemName: symbol).resizable().scaledToFit()
+                    .frame(width: size, height: size)
+            }
+        }
+        .frame(width: frame, height: frame)
+        .task(id: url) { await load() }
+    }
+
+    private func load() async {
+        guard let url else { photo = nil; return }
+        if let hit = Img.cache[url.absoluteString] ?? ImageDiskCache.image(for: url) { photo = hit; return }
+
+        var req = URLRequest(url: url)
+        if let t = API.shared.token { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
+        guard let (data, resp) = try? await Net.session.data(for: req),
+              (resp as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? false,
+              let ui = await ImageDecoding.decoded(data) else { return }
+
+        Img.cache[url.absoluteString] = ui
+        ImageDiskCache.storeOffline(data, for: url)
+        photo = ui
     }
 }
 

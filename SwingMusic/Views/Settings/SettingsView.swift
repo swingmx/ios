@@ -2,22 +2,28 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppState.self) var state
-    @AppStorage("albumArtTapAction") private var albumArtTapAction = "album"
-    @AppStorage("musixmatchWordByWord") private var musixmatchWordByWord = true
+    @AppStorage(preferWordByWordKey) private var preferWordByWord = false
     @AppStorage(Net.allowInsecureTLSKey) private var allowInsecureTLS = false
     @AppStorage(ShakeToReport.key) private var shakeToReport = false
+    // Mirrors of the player's settings: the player itself changes 20 times a second, too often to observe here.
+    @State private var audioQuality = AudioPlayer.shared.audioQuality
+    @State private var crossfade = Int(AudioPlayer.shared.crossfadeDuration)
+    @State private var canTranscode = API.shared.canTranscode
+    @State private var serverVersion = API.shared.serverVersion
+    @State private var confirmLogout = false
+    @ObservedObject private var downloads = DownloadManager.shared
 
     var body: some View {
         @Bindable var state = state
+        ScrollViewReader { proxy in
         List {
             Section {
                 HStack(spacing: 16) {
-                    Image(systemName: "person.circle.fill")
-                        .font(.system(size: 56))
+                    UserAvatar(size: 56, symbol: "person.circle.fill")
                         .foregroundStyle(.blue)
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Swing Music")
+                        Text(state.user?.username ?? "Swing Music")
                             .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(.primary)
                         Text(API.shared.base)
@@ -26,6 +32,20 @@ struct SettingsView: View {
                             .lineLimit(1)
                     }
                     Spacer()
+
+                    Button { confirmLogout = true } label: {
+                        Image(systemName: "rectangle.portrait.and.arrow.right")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundStyle(.red)
+                            .frame(width: 44, height: 44)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Log Out")
+                    .alert("Log out of \(state.user?.username ?? "your account")?", isPresented: $confirmLogout) {
+                        Button("Cancel", role: .cancel) {}
+                        Button("Log Out", role: .destructive) { state.logout() }
+                    }
                 }
                 .padding(.vertical, 8)
             }
@@ -47,8 +67,8 @@ struct SettingsView: View {
 
             Section(header: Text("Playback")) {
                 Picker(selection: Binding(
-                    get: { AudioPlayer.shared.audioQuality },
-                    set: { AudioPlayer.shared.audioQuality = $0 }
+                    get: { canTranscode ? audioQuality : .lossless },
+                    set: { audioQuality = $0; AudioPlayer.shared.audioQuality = $0 }
                 )) {
                     ForEach(AudioPlayer.AudioQuality.allCases, id: \.self) { q in
                         Text(q.label).tag(q)
@@ -61,10 +81,16 @@ struct SettingsView: View {
                         Text("Audio Quality")
                     }
                 }
+                .disabled(!canTranscode)
+                .task {
+                    await API.shared.loadCapabilities()
+                    canTranscode = API.shared.canTranscode
+                    serverVersion = API.shared.serverVersion
+                }
 
                 Picker(selection: Binding(
-                    get: { Int(AudioPlayer.shared.crossfadeDuration) },
-                    set: { AudioPlayer.shared.crossfadeDuration = Double($0) }
+                    get: { crossfade },
+                    set: { crossfade = $0; AudioPlayer.shared.crossfadeDuration = Double($0) }
                 )) {
                     Text("Off").tag(0)
                     Text("2s").tag(2)
@@ -81,47 +107,15 @@ struct SettingsView: View {
                     }
                 }
 
-                NavigationLink {
-                    EqualizerView()
-                } label: {
-                    HStack {
-                        Image(systemName: "slider.vertical.3")
-                            .foregroundStyle(.blue)
-                            .frame(width: 28)
-                        Text("Equalizer")
-                        Spacer()
-                        Text(Equalizer.shared.enabled ? "On" : "Off")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Picker(selection: $albumArtTapAction) {
-                    Text("Open Album").tag("album")
-                    Text("Show Lyrics").tag("lyrics")
-                } label: {
-                    HStack {
-                        Image(systemName: "hand.tap")
-                            .foregroundStyle(.blue)
-                            .frame(width: 28)
-                        Text("Tap Artwork")
-                    }
-                }
-
-                Toggle(isOn: $musixmatchWordByWord) {
+                Toggle(isOn: $preferWordByWord) {
                     HStack {
                         Image(systemName: "text.word.spacing")
                             .foregroundStyle(.blue)
                             .frame(width: 28)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Word-by-Word Lyrics")
-                            Text("Fetches word timings from Musixmatch when the server has none.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        Text("Prefer Word-by-Word Lyrics")
                     }
                 }
                 .tint(.green)
-
             }
 
             Section(header: Text("Storage")) {
@@ -131,12 +125,12 @@ struct SettingsView: View {
                         .frame(width: 28)
                     Text("Downloads")
                     Spacer()
-                    Text("\(DownloadManager.shared.downloadedTracks.count) songs · \(DownloadManager.shared.totalSize)")
+                    Text("\(downloads.downloadedTracks.count) songs · \(downloads.totalSize)")
                         .foregroundStyle(.secondary)
                         .font(.system(size: 13))
                 }
 
-                if !DownloadManager.shared.downloadedTracks.isEmpty {
+                if !downloads.downloadedTracks.isEmpty {
                     Button(role: .destructive) {
                         DownloadManager.shared.removeAll()
                     } label: {
@@ -153,7 +147,7 @@ struct SettingsView: View {
 
             Section(
                 header: Text("Connection"),
-                footer: Text("Only enable this if your server uses a self-signed certificate (e.g. mkcert or your own CA). It applies solely to your configured server — all other connections stay fully verified.")
+                footer: Text("Only enable this if your server uses a self-signed certificate")
             ) {
                 Toggle(isOn: $allowInsecureTLS) {
                     HStack {
@@ -164,20 +158,6 @@ struct SettingsView: View {
                     }
                 }
                 .tint(.green)
-            }
-
-            Section(header: Text("Account")) {
-                Button(action: {
-                    state.logout()
-                }) {
-                    HStack {
-                        Image(systemName: "rectangle.portrait.and.arrow.right")
-                            .foregroundStyle(.red)
-                            .frame(width: 28)
-                        Text("Log Out")
-                            .foregroundColor(.red)
-                    }
-                }
             }
 
             Section {
@@ -201,42 +181,34 @@ struct SettingsView: View {
                             .foregroundStyle(.primary)
                     }
                 }
+                .id("lastRow")
             } header: {
                 Text("Support")
             } footer: {
-                if shakeToReport {
-                    Text("Tip: shake your device anywhere in the app to report a problem.")
-                }
-            }
-
-            Section(header: Text("About")) {
-                HStack {
-                    Image(systemName: "info.circle")
-                        .foregroundStyle(.blue)
-                        .frame(width: 28)
-                    Text("Version")
-                    Spacer()
-                    Text(AppInfo.versionString)
-                        .foregroundColor(.secondary)
-                }
-            }
-
-            Section(header: Text("Thanks to")) {
-                ForEach(ThanksTo.projects, id: \.name) { project in
-                    Link(destination: project.url) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(project.name).foregroundStyle(.primary)
-                                Text(project.note).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "arrow.up.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
+                VStack(alignment: .leading, spacing: 24) {
+                    if shakeToReport {
+                        Text("Tip: shake your device anywhere in the app to report a problem.")
                     }
+                    Text("Swing Music v\(serverVersion ?? "–") · \(AppInfo.versionString)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 8)
                 }
             }
+
+        }
+        #if DEBUG
+        .task {
+            if UserDefaults.standard.bool(forKey: "captureLogout") {
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                confirmLogout = true
+            }
+            guard UserDefaults.standard.bool(forKey: "captureBottom") else { return }
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            proxy.scrollTo("lastRow", anchor: .center)
+        }
+        #endif
         }
         .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 100) }
         .listRowBackground(Color(.secondarySystemGroupedBackground))
@@ -263,22 +235,4 @@ enum AppInfo {
         }
         return "\(shortVersion) (\(build))"
     }
-}
-
-enum ThanksTo {
-    struct Project { let name: String; let note: String; let url: URL }
-    static let projects: [Project] = [
-        Project(name: "MeloX", note: "Loose inspiration",
-                url: URL(string: "https://github.com/youshen2/MeloX")!),
-        Project(name: "Apple Music-like Lyrics (AMLL)", note: "Lyrics animation inspiration",
-                url: URL(string: "https://github.com/Steve-xmh/applemusic-like-lyrics")!),
-        Project(name: "Spicy Lyrics", note: "Lyrics font & style",
-                url: URL(string: "https://github.com/Spikerko/spicy-lyrics")!),
-        Project(name: "LDDC", note: "Word-by-word lyrics fetching",
-                url: URL(string: "https://github.com/chenmozhijin/LDDC")!),
-        Project(name: "LNPopupUI", note: "Mini player",
-                url: URL(string: "https://github.com/LeoNatan/LNPopupUI")!),
-        Project(name: "MusicBrainz & Wikipedia", note: "Songwriter credits & artist bios",
-                url: URL(string: "https://musicbrainz.org")!),
-    ]
 }

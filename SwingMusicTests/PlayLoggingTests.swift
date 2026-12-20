@@ -90,7 +90,7 @@ struct PlaySourceTests {
     // The source is saved with the queue as its token, so every kind has to read back the same.
     @Test func everySourceReadsBackFromItsToken() {
         let sources: [Source] = [
-            .album("a1"), .artist("ar1"), .playlist("12"), .folder("/music/A: B/C.d"),
+            .album("a1"), .artist("ar1"), .playlist("12"), .collection("7"), .folder("/music/A: B/C.d"),
             .search("re: mix 2.0"), .favorite, .mix(id: "t1.2", sourcehash: "abc123"), .none,
         ]
         for s in sources {

@@ -7,6 +7,7 @@ struct MixDetailView: View {
     @State private var loading = true
     @State private var bgImage: UIImage?
     @State private var isOfflineCopy = false
+    @State private var saved: Bool?
 
     private var source: AudioPlayer.PlaySource { .mix(id: mix.id, sourcehash: mix.sourcehash) }
 
@@ -18,8 +19,8 @@ struct MixDetailView: View {
                     ProgressView().tint(.secondary).frame(maxWidth: .infinity, minHeight: 200)
                 } else {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
-                        TrackRow(track: t, num: i + 1, active: state.isCurrentTrack(t)) {
-                            state.player.play(t, from: tracks, source: source)
+                        TrackRow(track: t, active: state.isCurrentTrack(t)) {
+                            state.player.play(t, from: tracks, source: source, name: mix.title)
                         }
                     }
                 }
@@ -37,20 +38,37 @@ struct MixDetailView: View {
                         group: DownloadManager.DownloadGroup(
                             id: DownloadManager.mixGroupID(mix.id), kind: .mix, name: mix.title,
                             image: mix.imageFile ?? "", trackHashes: tracks.map { $0.trackhash }),
-                        download: { await DownloadManager.shared.downloadMix(mix, tracks: tracks) }
+                        download: { await DownloadManager.shared.downloadMix(mix, tracks: tracks) },
+                        saved: saved ?? mix.saved,
+                        toggleSaved: isOfflineCopy ? nil : toggleSaved
                     )
                 }
             }
         }
         .environment(\.leavesAfterDownloadRemoval, isOfflineCopy)
         .task {
-            tracks = (try? await API.shared.mixTracks(id: mix.id, sourcehash: mix.sourcehash, ogSourcehash: mix.ogSourcehash)) ?? []
+            let content = try? await API.shared.mixContent(id: mix.id, sourcehash: mix.sourcehash, ogSourcehash: mix.ogSourcehash)
+            tracks = content?.tracks ?? []
+            if let s = content?.saved { saved = s }
             if tracks.isEmpty, let group = DownloadManager.shared.downloadGroups.first(where: { $0.id == DownloadManager.mixGroupID(mix.id) }) {
                 tracks = DownloadManager.shared.tracks(in: group)
                 isOfflineCopy = !tracks.isEmpty
             }
             loading = false
             await loadBg()
+        }
+    }
+
+    private func toggleSaved() {
+        let was = saved ?? mix.saved ?? false
+        saved = !was
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Task {
+            do {
+                try await API.shared.toggleSavedMix(mix)
+            } catch {
+                saved = was
+            }
         }
     }
 
@@ -88,17 +106,15 @@ struct MixDetailView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
             }
+            .padding(.horizontal, 20)
 
-            HStack(spacing: 12) {
-                DetailPlayButtons(
-                    play: { state.player.playAll(tracks, source: source) },
-                    shuffle: { state.player.playAll(tracks, shuffled: true, source: source) }
-                )
-                .disabled(tracks.isEmpty)
-            }
+            DetailPlayButtons(
+                play: { state.player.playAll(tracks, source: source, name: mix.title) },
+                shuffle: { state.player.playAll(tracks, shuffled: true, source: source, name: mix.title) }
+            )
+            .disabled(tracks.isEmpty)
             .padding(.top, 4).padding(.bottom, 8)
         }
-        .padding(.horizontal, 20)
     }
 
     private func loadBg() async {

@@ -88,32 +88,21 @@ struct ContentView: View {
 
     private func navigateToTarget(_ target: AppState.NavTarget) {
         state.navigationTarget = nil
+        let value: any Hashable = switch target {
+        case .album(let a): a
+        case .artist(let a): a
+        case .folder(let f): f
+        case .playlist(let p): p
+        case .mix(let m): m
+        case .collection(let c): c
+        }
         switch state.tab {
-        case .home:
-            switch target {
-            case .album(let a): state.homePath.append(a)
-            case .artist(let a): state.homePath.append(a)
-            case .folder(let f): state.homePath.append(f)
-            }
-        case .library:
-            switch target {
-            case .album(let a): state.libraryPath.append(a)
-            case .artist(let a): state.libraryPath.append(a)
-            case .folder(let f): state.libraryPath.append(f)
-            }
-        case .favorites:
-            switch target {
-            case .album(let a): state.favoritesPath.append(a)
-            case .artist(let a): state.favoritesPath.append(a)
-            case .folder(let f): state.favoritesPath.append(f)
-            }
+        case .home: state.homePath.append(value)
+        case .library: state.libraryPath.append(value)
+        case .favorites: state.favoritesPath.append(value)
         default:
             state.tab = .home
-            switch target {
-            case .album(let a): state.homePath.append(a)
-            case .artist(let a): state.homePath.append(a)
-            case .folder(let f): state.homePath.append(f)
-            }
+            state.homePath.append(value)
         }
     }
 }
@@ -125,6 +114,7 @@ private struct MiniPlayerItem<Content: View>: View {
     private let player = AudioPlayer.shared
     @State private var currentTrack: Track?
     @State private var isPlaying = false
+    @State private var handingOff = false
     @State private var barImage: Image?
     @Environment(\.popupBarPlacement) private var popupBarPlacement
 
@@ -133,13 +123,29 @@ private struct MiniPlayerItem<Content: View>: View {
             .popupTitle(verbatim: currentTrack?.title ?? "", subtitle: currentTrack?.allArtists)
             .popupImage(barImage)
             .popupBarItems {
-                ToolbarItemGroup(placement: .popupBar) {
+                ToolbarItem(placement: .popupBar) {
                     Button {
                         player.toggle()
                     } label: {
-                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        if handingOff {
+                            ProgressView()
+                        } else {
+                            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        }
                     }
-                    if popupBarPlacement != .inline {
+                }
+                if popupBarPlacement != .inline {
+                    // An empty, disabled item between play/pause and next, so reaching for one doesn't
+                    // hit the other. A spacer was too narrow, and padding doesn't survive the conversion
+                    // to bar button items.
+                    ToolbarItem(placement: .popupBar) {
+                        Button {} label: {
+                            Image(uiImage: MiniPlayerGap.image).renderingMode(.original)
+                        }
+                        .disabled(true)
+                        .accessibilityHidden(true)
+                    }
+                    ToolbarItem(placement: .popupBar) {
                         Button {
                             player.next()
                         } label: {
@@ -153,6 +159,7 @@ private struct MiniPlayerItem<Content: View>: View {
                 Task { await loadBarImage(track) }
             }
             .onReceive(player.$playing) { isPlaying = $0 }
+            .onReceive(player.$handingOff.combineLatest(player.$switchingTarget) { $0 || $1 }) { handingOff = $0 }
     }
 
     private func loadBarImage(_ t: Track?) async {
@@ -163,6 +170,15 @@ private struct MiniPlayerItem<Content: View>: View {
             barImage = Image(uiImage: ui)
         }
     }
+}
+
+// A clear 3 × 20 pt image: the slim, invisible icon for the gap between the mini player's buttons.
+private enum MiniPlayerGap {
+    static let image: UIImage = {
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: CGSize(width: 3, height: 20), format: format).image { _ in }
+    }()
 }
 
 // On iOS 26 the tab bar and the mini player float with gaps around them, and the mini player's bar
