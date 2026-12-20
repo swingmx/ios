@@ -468,16 +468,15 @@ struct WorkRow: Decodable, Identifiable {
     // The tile's text: the work's first catalogue number, else initials.
     var mark: String?
     var meta: String?
-    // A performer's page names each work's composer and the others on the recording.
+    // A performer's page names each work's composer.
     var composer: String?
-    var with: [String]?
     var yearComposed: Int?
     var recordingCount: Int?
 
     var id: String { workhash }
 
     enum CodingKeys: String, CodingKey {
-        case workhash, name, albumhash, nickname, subtitle, mark, meta, composer, with
+        case workhash, name, albumhash, nickname, subtitle, mark, meta, composer
         case yearComposed = "year_composed"
         case recordingCount = "recording_count"
     }
@@ -938,6 +937,7 @@ struct TopResult: Codable, Hashable {
 
 struct AuthResponse: Codable {
     let accesstoken: String?
+    var refreshtoken: String? = nil
     let msg: String?
 }
 

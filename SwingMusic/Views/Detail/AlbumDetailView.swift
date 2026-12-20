@@ -127,6 +127,7 @@ struct AlbumDetailView: View {
                     .padding(.top, 2)
                 }
             }
+            .padding(.horizontal, 20)
 
             DetailPlayButtons(
                 play: { state.player.playAll(sortedTracks(tracks), source: .album(hash)) },
@@ -136,7 +137,6 @@ struct AlbumDetailView: View {
             .disabled(tracks.isEmpty)
             .padding(.top, 4).padding(.bottom, 8)
         }
-        .padding(.horizontal, 20)
     }
 
     // Laid out like the artist page's album rows. With `comparedTo`, each card's tag names what sets it
@@ -255,20 +255,17 @@ struct AlbumDetailView: View {
     // A classical album's tracks under the works they belong to. A work that is a single track is one
     // row; any other is a header with its movements below.
     private func workList(_ works: [ClassicalWork], tracks ordered: [Track]) -> some View {
-        // Worth naming on each work only when the album has more than one.
-        let showsComposer = Set(works.compactMap(\.composer)).count > 1
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             ForEach(Array(works.enumerated()), id: \.offset) { _, w in
-                let composer = showsComposer ? w.composer : nil
                 Divider().padding(.leading, DetailLayout.inset)
                 if w.movements.count == 1, let t = w.movements.first {
                     TrackRow(track: t, active: state.isCurrentTrack(t), showArt: false,
-                             work: .init(composer: composer, title: Self.title(w.name, alias: w.nickname ?? w.subtitle), detail: Self.rowDetail(w), isWork: true,
+                             work: .init(title: Self.title(w.name, alias: w.nickname ?? w.subtitle), detail: Self.rowDetail(w), isWork: true,
                                          route: w.workhash.map { WorkRoute(workhash: $0, albumhash: hash) })) {
                         state.player.play(t, from: ordered, source: .album(hash))
                     }
                 } else {
-                    workHeader(w, composer: composer)
+                    workHeader(w)
                     ForEach(w.movements) { t in
                         TrackRow(track: t, active: state.isCurrentTrack(t), showArt: false,
                                  work: .init(title: Text(t.movementTitle ?? t.title))) {
@@ -281,19 +278,21 @@ struct AlbumDetailView: View {
         .environment(\.trackListContext, .album(hash))
     }
 
-    private func workHeader(_ w: ClassicalWork, composer: String?) -> some View {
+    private func workHeader(_ w: ClassicalWork) -> some View {
         HStack(spacing: 12) {
             // Opens the work's own screen, on this album's recording.
             NavigationLink(value: WorkRoute(workhash: w.workhash ?? "", albumhash: hash)) {
                 VStack(alignment: .leading, spacing: 3) {
-                    if let composer { ComposerLine(name: composer) }
                     Self.title(w.name, alias: w.nickname ?? w.subtitle)
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.primary)
                         .multilineTextAlignment(.leading)
-                    Text(Self.headerDetail(w))
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+                    if let detail = Self.headerDetail(w) {
+                        Text(detail)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect)
@@ -324,17 +323,16 @@ struct AlbumDetailView: View {
         return Text("\(name) \(Text("“\(alias)”").italic().fontDesign(.serif).fontWeight(.regular).foregroundStyle(.secondary))")
     }
 
-    // Under a single-track work: "Minuet · Op. 13 No. 5 · arr. T. Frost for Orchestra".
+    // Under a single-track work, in the web client's order: "Minuet · Luigi Boccherini · Op. 13 No. 5 · arr. T. Frost".
     nonisolated static func rowDetail(_ w: ClassicalWork) -> String? {
-        let parts = ([w.excerpt].compactMap { $0 } + catalogue(w) + [w.arrangement].compactMap { $0 }).filter { !$0.isEmpty }
+        let parts = ([w.excerpt, w.composer].compactMap { $0 } + catalogue(w) + [w.arrangement].compactMap { $0 }).filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    // Under a work with movements: "Op. 55 · 4 movements · 50 min".
-    nonisolated static func headerDetail(_ w: ClassicalWork) -> String {
-        let seconds = w.duration ?? w.movements.reduce(0) { $0 + $1.duration }
-        let minutes = Int((Double(seconds) / 60).rounded())
-        return (catalogue(w) + ["\(w.movements.count) movements", "\(minutes) min"]).joined(separator: " · ")
+    // Under a work with movements: "Ludwig van Beethoven · Op. 55".
+    nonisolated static func headerDetail(_ w: ClassicalWork) -> String? {
+        let parts = ([w.composer].compactMap { $0 } + catalogue(w)).filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private nonisolated static func catalogue(_ w: ClassicalWork) -> [String] {
@@ -563,6 +561,7 @@ struct WorkDetailView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
+            .padding(.horizontal, 20)
             DetailPlayButtons(
                 play: { state.player.playAll(tracks, source: source, name: w.name) },
                 shuffle: { tracks.forEach { AudioPlayer.shared.addLast($0) } },
@@ -571,7 +570,6 @@ struct WorkDetailView: View {
             .disabled(tracks.isEmpty)
             .padding(.top, 4).padding(.bottom, 8)
         }
-        .padding(.horizontal, 20)
     }
 
     // "Op. 21 · 1799 · 4 movements · 27 min"; a work in one movement doesn't count them.

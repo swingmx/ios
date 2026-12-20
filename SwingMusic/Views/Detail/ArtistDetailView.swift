@@ -564,7 +564,6 @@ struct PersonWorksList: View {
             HStack(spacing: 12) {
                 WorkTile(mark: w.mark, seed: w.workhash)
                 VStack(alignment: .leading, spacing: 2) {
-                    if let composer = w.composer { ComposerLine(name: composer) }
                     AlbumDetailView.title(w.name, alias: w.nickname ?? w.subtitle)
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.primary)
@@ -585,12 +584,11 @@ struct PersonWorksList: View {
         .buttonStyle(.plain)
     }
 
-    // "Op. 67 · Symphony · 1804 · 3 recordings" on a composer's page; "Op. 124 · London Symphony
-    // Orchestra" on a performer's.
+    // "Op. 67 · Symphony · 1804 · 3 recordings" on a composer's page; "Ludwig van Beethoven · Op. 124"
+    // on a performer's, whose rows name the composer.
     nonisolated static func detail(_ w: WorkRow) -> String {
-        [w.meta, w.yearComposed.map { String($0) },
-         w.recordingCount.map { "\($0) \($0 == 1 ? "recording" : "recordings")" },
-         w.with.map { $0.joined(separator: ", ") }]
+        [w.composer, w.meta, w.yearComposed.map { String($0) },
+         w.recordingCount.map { "\($0) \($0 == 1 ? "recording" : "recordings")" }]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }

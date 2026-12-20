@@ -78,7 +78,6 @@ struct TrackRow: View {
     // What a row on a classical album shows in place of the track's own title and artists: a movement's
     // name, or a whole work when it is a single track.
     struct WorkText {
-        var composer: String? = nil
         let title: Text
         var detail: String? = nil
         var isWork = false
@@ -133,7 +132,6 @@ struct TrackRow: View {
 
                     if let work {
                         VStack(alignment: .leading, spacing: 3) {
-                            if let composer = work.composer { ComposerLine(name: composer) }
                             work.title
                                 .font(.system(size: titleSize, weight: work.isWork ? .semibold : .regular))
                                 .foregroundStyle(active ? Color.appAccent : .primary)

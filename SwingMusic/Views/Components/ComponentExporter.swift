@@ -333,12 +333,16 @@ enum DebugCapture {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             NotificationCenter.default.post(name: .init("debugOpenLyrics"), object: nil)
         case "queue":
-            var hits = (try? await API.shared.search("a"))?.tracks ?? []
+            var hits = (try? await API.shared.search(UserDefaults.standard.string(forKey: "captureQueueQuery") ?? "a"))?.tracks ?? []
             if let album = UserDefaults.standard.string(forKey: "captureQueueAlbum") {
                 hits = (try? await API.shared.albumTracks(album)) ?? hits
             }
             if let first = hits.first {
                 state.player.play(first, from: hits, source: .search("a"))
+                // songs added after, for a queue that mixes works and songs
+                if let more = UserDefaults.standard.string(forKey: "captureQueueAppend") {
+                    ((try? await API.shared.search(more))?.tracks ?? []).forEach { AudioPlayer.shared.addLast($0) }
+                }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 state.player.next()
                 try? await Task.sleep(nanoseconds: 800_000_000)

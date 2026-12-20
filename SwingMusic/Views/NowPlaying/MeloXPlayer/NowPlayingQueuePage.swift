@@ -237,7 +237,8 @@ struct NowPlayingQueuePage: View {
     // From row counts, not the list's content size, which would change with it and loop.
     private var bottomFiller: CGFloat {
         let heads = runs.heads.filter { $0 > player.currentIndex }.count
-        let upNext = songHeaderHeight + 60 + CGFloat(upcomingEntries.count) * rowHeight + CGFloat(heads) * headHeight
+        let gaps = upcomingEntries.reduce(0) { $0 + gapAbove($1.queueIndex) }
+        let upNext = songHeaderHeight + 60 + CGFloat(upcomingEntries.count) * rowHeight + CGFloat(heads) * headHeight + gaps
         return max(1, visibleHeight - upNext)
     }
 
@@ -407,6 +408,12 @@ struct NowPlayingQueuePage: View {
 
     private var items: [QueueItem] { QueueItem.list(player.queue, current: player.currentIndex) }
 
+    // Space above a row that follows a work's movements without being one, so it doesn't read as part
+    // of the work. A header brings its own space above it.
+    private func gapAbove(_ i: Int) -> CGFloat {
+        QueueItem.endsWork(i, grouped: runs.grouped, current: player.currentIndex) ? 14 : 0
+    }
+
     private func queueRow(_ entry: UpcomingQueueEntry, dimmed: Bool) -> some View {
         let i = entry.queueIndex
         let runs = runs
@@ -414,6 +421,7 @@ struct NowPlayingQueuePage: View {
         return NowPlayingQueueRow(
             entry: entry,
             dimmed: dimmed,
+            gapAbove: gapAbove(i),
             head: head == nil ? nil : entry.song.work,
             grouped: runs.grouped.contains(i),
             headHidden: head.map(isDragged) ?? false,
@@ -467,7 +475,8 @@ struct NowPlayingQueuePage: View {
 
     private func height(_ item: QueueItem) -> CGFloat {
         if item.isHead { return headHeight }
-        return item.index == player.currentIndex ? middleHeight : rowHeight
+        // shortcut: a drag measures gaps as the queue stood when it began, so a drop can settle up to a gap off; recompute per landing if that shows
+        return item.index == player.currentIndex ? middleHeight : rowHeight + gapAbove(item.index)
     }
 
     // Each entry's top in the list's content, from its height and those above it.
@@ -724,6 +733,7 @@ private struct NowPlayingQueueRow: View {
 
     let entry: UpcomingQueueEntry
     var dimmed = false
+    var gapAbove: CGFloat = 0
     // the work to name above this row, the first of a run of its movements
     var head: QueueWork? = nil
     // under a work's header: the row names its performers, not the work again
@@ -803,6 +813,7 @@ private struct NowPlayingQueueRow: View {
         .opacity(rowHidden ? 0 : 1)
         .offset(y: rowOffset)
         }
+        .padding(.top, gapAbove)
         .accessibilityElement(children: .combine)
         .accessibilityActions {
             if let onMove {
@@ -903,6 +914,11 @@ enum QueueItem: Equatable {
             out.append(.row(i))
         }
         return out
+    }
+
+    // Whether the row at `i` comes straight after a work's movements without being one itself.
+    static func endsWork(_ i: Int, grouped: Set<Int>, current: Int) -> Bool {
+        i != current && grouped.contains(i - 1) && !grouped.contains(i)
     }
 
     // How many of the list's entries are dragged with this one: a header takes its movements' rows.

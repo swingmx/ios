@@ -102,3 +102,22 @@ struct RemoteQueueOpsTests {
         #expect(!busy(nil, false, false))
     }
 }
+
+struct TokenRefreshTests {
+    private func jwt(iat: Int, exp: Int) -> String {
+        let payload = Data(#"{"iat":\#(iat),"exp":\#(exp),"sub":{"id":1}}"#.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return "header.\(payload).signature"
+    }
+
+    @Test func aTokenIsRenewedOnlyPastHalfItsLife() {
+        let token = jwt(iat: 1000, exp: 3000)
+        #expect(!API.pastHalfLife(token, now: Date(timeIntervalSince1970: 1999)))
+        #expect(API.pastHalfLife(token, now: Date(timeIntervalSince1970: 2001)))
+    }
+
+    @Test func anUnreadableTokenIsLeftAlone() {
+        #expect(!API.pastHalfLife("not-a-jwt", now: Date()))
+    }
+}

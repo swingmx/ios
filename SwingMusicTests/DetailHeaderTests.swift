@@ -45,8 +45,10 @@ struct DetailHeaderTests {
         #expect(d.tracks[1].movementTitle == "III. Air")
         #expect(d.copyright == "(P) 1966")
         #expect(d.performers?.first?.roles == "Conductor")
-        #expect(AlbumDetailView.rowDetail(works[0]) == "WoO 59 · arr. W. Smith")
-        #expect(AlbumDetailView.headerDetail(works[1]) == "2 movements · 4 min")
+        #expect(AlbumDetailView.rowDetail(works[0]) == "Ludwig van Beethoven · WoO 59 · arr. W. Smith")
+        #expect(AlbumDetailView.headerDetail(works[0]) == "Ludwig van Beethoven · WoO 59")
+        // Nothing known about the work: no line under its header.
+        #expect(AlbumDetailView.headerDetail(works[1]) == nil)
         // A work the server knows nothing more about still shows, with no line under it.
         #expect(AlbumDetailView.rowDetail(works[2]) == nil)
     }
@@ -196,6 +198,8 @@ struct DetailHeaderTests {
         let items = QueueItem.list(queue, current: 3)
         #expect(items == [.row(0), .head(1, count: 2), .row(1), .row(2), .row(3), .row(4), .head(5, count: 1), .row(5),
                           .row(6), .head(7, count: 2), .row(7), .row(8)])
+        // Only the overture follows a work's movements without being one; the playing track has its own space.
+        #expect(queue.indices.filter { QueueItem.endsWork($0, grouped: runs.grouped, current: 3) } == [6])
         func drop(_ at: Int, _ landing: Int) -> [Int]? {
             QueueItem.move(items, at: at, landing: landing, queueCount: queue.count).map { [$0.from, $0.count, $0.to] }
         }
