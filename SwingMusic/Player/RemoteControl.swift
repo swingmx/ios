@@ -428,16 +428,18 @@ final class RemoteControl: ObservableObject {
         let tracks = Dictionary(q.items.map { ($0.uid, $0.track) }, uniquingKeysWith: { a, _ in a })
         let order = (q.order ?? q.items.map(\.uid)).filter { tracks[$0] != nil }
         let local = !player.isController && player.isLoaded
+        var reload = false
         if order.compactMap({ tracks[$0]?.trackhash }) == player.queue.map(\.trackhash) {
             uids = order
         } else {
-            let keptHash = local ? player.current?.trackhash : nil
+            let kept = player.current?.trackhash
             uids = order
             player.queue = order.compactMap { tracks[$0] }
-            if let keptHash, let i = player.queue.firstIndex(where: { $0.trackhash == keptHash }) {
-                player.index = i
-            } else if local {
-                player.index = min(player.index, max(player.queue.count - 1, 0))
+            if local {
+                let to = Self.landing(kept: kept, hashes: player.queue.map(\.trackhash), uids: uids,
+                                      playhead: playhead.uid, index: player.index)
+                player.index = to.index
+                reload = to.reload
             }
         }
         let source = AudioPlayer.PlaySource(token: q.source)
@@ -449,11 +451,23 @@ final class RemoteControl: ObservableObject {
         player.shuffle = q.order != nil
         player.loop = Self.loopMode(q.repeat)
 
-        if local {
+        if reload {
+            let at = currentUID == playhead.uid ? Double(playhead.positionMs) / 1000 : 0
+            player.remoteLoad(player.index, at: at, play: player.playing)
+        } else if local {
             playheadChanged()
         } else {
             showPlayhead()
         }
+    }
+
+    // Where a loaded player lands in a replaced queue: on its own track if that is still there, otherwise
+    // on the session's track (or the nearest index), which has to be loaded in its place.
+    nonisolated static func landing(kept: String?, hashes: [String], uids: [String], playhead: String?,
+                                    index: Int) -> (index: Int, reload: Bool) {
+        if let kept, let i = hashes.firstIndex(of: kept) { return (i, false) }
+        if let playhead, let i = uids.firstIndex(of: playhead) { return (i, true) }
+        return (min(index, max(hashes.count - 1, 0)), true)
     }
 
     private func updateMode() {
@@ -686,7 +700,9 @@ final class RemoteControl: ObservableObject {
     private func report() {
         // A device playing while no other is active reports too; the server makes it active.
         guard isActive || player.playing, !player.isController, !player.isStarting,
-              currentUID != nil || player.queue.isEmpty else { return }
+              currentUID != nil || player.queue.isEmpty,
+              player.queue.isEmpty || player.current?.trackhash == player.queue[player.index].trackhash
+        else { return }
         lastReportAt = Date()
         lastReportedPlaying = player.playing && player.isAudible
         let body: [String: Any] = [
