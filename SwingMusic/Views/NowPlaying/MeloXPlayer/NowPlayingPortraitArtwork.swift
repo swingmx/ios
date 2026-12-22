@@ -170,14 +170,19 @@ struct NowPlayingArtworkCarousel<Cover: View>: View {
             .onChange(of: step) { follow(animated: false) }
     }
 
+    @ViewBuilder
     private var covers: some View {
-        ZStack {
+        let stack = ZStack {
             ForEach(slots) { slot in
                 placed(slot)
             }
         }
         .frame(width: size.width, height: size.height)
-        .clipShape(bounds)
+        if clipped {
+            stack.clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        } else {
+            stack
+        }
     }
 
     private var pages: some View {
@@ -211,19 +216,13 @@ struct NowPlayingArtworkCarousel<Cover: View>: View {
         if abs(inPage - step / 2) <= size.width / 2 { onTap() }
     }
 
-    private var bounds: some Shape {
-        let radius: CGFloat = clipped ? 12 : 0
-        let outset: CGFloat = clipped ? 0 : -10_000
-        return RoundedRectangle(cornerRadius: radius, style: .continuous).inset(by: outset)
-    }
-
     private func placed(_ slot: Slot) -> some View {
-        // neighbours stay loaded behind a thumbnail, out of sight
-        let shown = isEnabled || slot.isCurrent
-        return cover(slot.song, slot.isCurrent)
+        // No opacity or oversized clip here: either makes each frame of three large covers get
+        // composed on the CPU, which froze the app when tracks changed quickly. Neighbours are a
+        // page away, off screen or outside the clip.
+        cover(slot.song, slot.isCurrent)
             .frame(width: size.width, height: size.height)
             .offset(x: slot.x)
-            .opacity(shown ? 1 : 0)
             .accessibilityHidden(!slot.isCurrent)
             .transition(.identity)
     }

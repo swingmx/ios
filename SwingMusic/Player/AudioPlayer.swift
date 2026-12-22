@@ -1207,6 +1207,8 @@ final class AudioPlayer: ObservableObject {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
+    private var artworkTask: Task<Void, Never>?
+
     private func updateArtwork(_ track: Track) {
         guard !isController, !track.image.isEmpty else { return }
 
@@ -1219,9 +1221,14 @@ final class AudioPlayer: ObservableObject {
 
         guard !artworkURLs.isEmpty else { return }
 
-        Task {
-            guard let data = await ImageDiskCache.fetch(artworkURLs, token: API.shared.token, timeout: 8),
-                  let img = UIImage(data: data) else { return }
+        // Only for the track that playback stops on: decoding and re-encoding a cover for every track
+        // skipped past kept the main thread busy long after the skipping ended.
+        artworkTask?.cancel()
+        artworkTask = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled,
+                  let data = await ImageDiskCache.fetch(artworkURLs, token: API.shared.token, timeout: 8),
+                  !Task.isCancelled, let img = UIImage(data: data) else { return }
             let art = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
             var info = self.nowPlayingInfo
             info[MPMediaItemPropertyArtwork] = art
@@ -1291,14 +1298,18 @@ final class AuthStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
     }
 
     private lazy var streamer = StreamDelegate(owner: self)
+    private var hasSession = false
     private lazy var streamSession: URLSession = {
+        hasSession = true
         let q = OperationQueue()
         q.maxConcurrentOperationCount = 1
         q.underlyingQueue = Self.queue
         return URLSession(configuration: .default, delegate: streamer, delegateQueue: q)
     }()
 
-    deinit { streamSession.invalidateAndCancel() }
+    // Only a session that exists: making one here, for a loader dropped before it streamed anything,
+    // takes a weak reference to an object being torn down, which crashes.
+    deinit { if hasSession { streamSession.invalidateAndCancel() } }
 
     fileprivate func fillContentInfo(_ cinfo: AVAssetResourceLoadingContentInformationRequest,
                                      from http: HTTPURLResponse, n: Int) {

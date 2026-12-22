@@ -165,7 +165,8 @@ private struct MiniPlayerItem<Content: View>: View {
 
     private func loadBarImage(_ t: Track?) async {
         guard let t, let url = API.shared.img(t.image, size: "small") else { barImage = nil; return }
-        if let data = await ImageDiskCache.fetch([url], token: API.shared.token), let ui = UIImage(data: data) {
+        if let data = await ImageDiskCache.fetch([url], token: API.shared.token), let ui = UIImage(data: data),
+           currentTrack?.trackhash == t.trackhash {
             barImage = Image(uiImage: ui)
         }
     }

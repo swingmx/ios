@@ -54,15 +54,19 @@ struct NowPlayingQueuePage: View {
                                 .listRowSeparator(.hidden)
                                 .listRowBackground(Color.clear)
                         case .current:
-                            Color.clear
-                                .frame(height: 1)
-                                .background(ScrollViewFinder { followTouches(in: $0) })
-                                .offset(y: middleShift)
-                                .listRowInsets(.init())
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
+                            EmptyView()
                         }
                     }
+                }
+
+                ForEach(Self.anchorRows) { _ in
+                    Color.clear
+                        .frame(height: 1)
+                        .background(ScrollViewFinder { followTouches(in: $0) })
+                        .offset(y: middleShift)
+                        .listRowInsets(.init())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                 }
 
                 if presentation == .portrait {
@@ -164,6 +168,7 @@ struct NowPlayingQueuePage: View {
                     .listRowBackground(Color.clear)
             }
             .listStyle(.plain)
+            .background(ListFinder(known: scroll.scrollView != nil) { followTouches(in: $0) })
             .listSectionSpacing(0)
             .scrollContentBackground(.hidden)
             .scrollIndicators(.visible)
@@ -238,8 +243,11 @@ struct NowPlayingQueuePage: View {
             }
     }
 
-    // The row scrolled to is one of the list's own entries, found by its place among them. Looked up as
-    // a separate `.id`, the list built every row before it to find it, which froze a long queue.
+    // The row scrolled to is an entry of a list of its own, found by its id among entries of the same
+    // kind. Looked up as a separate `.id`, the list built every row before it to find it, which froze
+    // a long queue. It stays out of the tracks' own section so that its place in the list never
+    // changes: scrolling to a row whose place had just moved crashed when tracks changed quickly.
+    private static let anchorRows = [LeadRow.current]
     private static let currentAnchorID = UpcomingQueueEntry.ID(songID: "queue-current", occurrence: 0)
 
     private enum LeadRow: Identifiable {
@@ -254,12 +262,12 @@ struct NowPlayingQueuePage: View {
         }
     }
 
-    // The tracks already played, the space under them and the anchor of the current track.
+    // The tracks already played and the space under them.
     private var leadRows: [LeadRow] {
         let d = fresh
         if let made = d.lead { return made }
         let previous = previousEntries
-        let made = previous.map(LeadRow.track) + (previous.isEmpty ? [] : [.gap]) + [.current]
+        let made = previous.map(LeadRow.track) + (previous.isEmpty ? [] : [.gap])
         d.lead = made
         return made
     }
@@ -334,10 +342,14 @@ struct NowPlayingQueuePage: View {
         let velocity = scroll.velocity
         let towardTop = abs(velocity) > 300 ? velocity < 0 : top - below < below
         if towardTop {
-            withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo(Self.currentAnchorID, anchor: .bottom) }
+            if !scrollList(to: .bottom, animated: true) {
+                withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo(Self.currentAnchorID, anchor: .bottom) }
+            }
         } else {
             scroll.followsCurrent = true
-            withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo(Self.currentAnchorID, anchor: .top) }
+            if !scrollList(to: .top, animated: true) {
+                withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo(Self.currentAnchorID, anchor: .top) }
+            }
         }
     }
     static let shownNotification = Notification.Name("NowPlayingQueuePageShown")
@@ -347,8 +359,22 @@ struct NowPlayingQueuePage: View {
         var t = Transaction()
         t.disablesAnimations = true
         DispatchQueue.main.async {
+            if scrollList(to: .top, animated: false) { return }
             withTransaction(t) { proxy.scrollTo(Self.currentAnchorID, anchor: .top) }
         }
+    }
+
+    // The list scrolls straight to the current track's anchor. Asked through SwiftUI by id, it looks
+    // through every row before it first, which stalls a long queue. False when the list isn't laid out
+    // as expected, for the caller to fall back.
+    // shortcut: finds the anchor's section by counting back from the end (anchor, Up Next, filler),
+    // since the section of earlier tracks is only there when there are some; recount if the list gains a section
+    private func scrollList(to place: UICollectionView.ScrollPosition, animated: Bool) -> Bool {
+        guard let list = scroll.scrollView as? UICollectionView else { return false }
+        let section = list.numberOfSections - 3
+        guard section >= 0, list.numberOfItems(inSection: section) > 0 else { return false }
+        list.scrollToItem(at: IndexPath(item: 0, section: section), at: place, animated: animated)
+        return true
     }
 
     // What the list is built from depends only on the queue and the position in it, so it is worked
@@ -504,7 +530,9 @@ struct NowPlayingQueuePage: View {
         let i = entry.queueIndex
         let current = player.currentIndex
         let head = runs.heads.contains(i) ? QueueItem.head(at: i, in: player.queue, current: current) : nil
-        return NowPlayingQueueRow(
+        // Wrapped so the list can tell a row is one row without building it: scrolling to the current
+        // track looks through every row before it, which froze a long queue when each had to be built.
+        let row = NowPlayingQueueRow(
             entry: entry,
             dimmed: dimmed,
             gapAbove: QueueItem.endsWork(i, grouped: runs.grouped, current: current) ? Self.workGap : 0,
@@ -520,6 +548,10 @@ struct NowPlayingQueuePage: View {
             onMove: { to in player.moveQueueItem(from: i, to: to) },
             onRemove: { withAnimation(.smooth(duration: 0.28)) { player.removeQueueItem(at: i) } }
         )
+        return VStack(spacing: 0) { row }
+            .listRowInsets(.init())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
     }
 
     @ViewBuilder
@@ -731,6 +763,32 @@ private final class TouchFollower: UIGestureRecognizer {
 }
 
 // The List's scroll view, for scrolling while a track is dragged.
+// The List's scroll view, from behind the List: found before any of its rows are on screen.
+private struct ListFinder: UIViewRepresentable {
+    let known: Bool
+    let found: (UIScrollView) -> Void
+
+    func makeUIView(context: Context) -> UIView { UIView() }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        guard !known else { return }
+        DispatchQueue.main.async {
+            // the nearest view above this one that has a list somewhere inside it
+            var above = view.superview
+            while let x = above {
+                if let list = Self.list(in: x) { return found(list) }
+                above = x.superview
+            }
+        }
+    }
+
+    private static func list(in view: UIView) -> UICollectionView? {
+        if let list = view as? UICollectionView { return list }
+        for sub in view.subviews { if let list = list(in: sub) { return list } }
+        return nil
+    }
+}
+
 private struct ScrollViewFinder: UIViewRepresentable {
     let found: (UIScrollView) -> Void
 
