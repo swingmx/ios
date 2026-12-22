@@ -236,9 +236,11 @@ struct NowPlayingQueuePage: View {
 
     // From row counts, not the list's content size, which would change with it and loop.
     private var bottomFiller: CGFloat {
-        let heads = runs.heads.filter { $0 > player.currentIndex }.count
-        let gaps = upcomingEntries.reduce(0) { $0 + gapAbove($1.queueIndex) }
-        let upNext = songHeaderHeight + 60 + CGFloat(upcomingEntries.count) * rowHeight + CGFloat(heads) * headHeight + gaps
+        let runs = runs, current = player.currentIndex, upcoming = player.unplayedQueueIndices
+        let heads = runs.heads.filter { $0 > current }.count
+        let gaps = upcoming.filter { QueueItem.endsWork($0, grouped: runs.grouped, current: current) }.count
+        let upNext = songHeaderHeight + 60 + CGFloat(upcoming.count) * rowHeight + CGFloat(heads) * headHeight
+            + CGFloat(gaps) * Self.workGap
         return max(1, visibleHeight - upNext)
     }
 
@@ -410,18 +412,17 @@ struct NowPlayingQueuePage: View {
 
     // Space above a row that follows a work's movements without being one, so it doesn't read as part
     // of the work. A header brings its own space above it.
-    private func gapAbove(_ i: Int) -> CGFloat {
-        QueueItem.endsWork(i, grouped: runs.grouped, current: player.currentIndex) ? 14 : 0
-    }
+    private static let workGap: CGFloat = 14
 
     private func queueRow(_ entry: UpcomingQueueEntry, dimmed: Bool) -> some View {
         let i = entry.queueIndex
         let runs = runs
-        let head = items.first { $0.isHead && $0.index == i }
+        let current = player.currentIndex
+        let head = runs.heads.contains(i) ? QueueItem.head(at: i, in: player.queue, current: current) : nil
         return NowPlayingQueueRow(
             entry: entry,
             dimmed: dimmed,
-            gapAbove: gapAbove(i),
+            gapAbove: QueueItem.endsWork(i, grouped: runs.grouped, current: current) ? Self.workGap : 0,
             head: head == nil ? nil : entry.song.work,
             grouped: runs.grouped.contains(i),
             headHidden: head.map(isDragged) ?? false,
@@ -473,17 +474,19 @@ struct NowPlayingQueuePage: View {
         (player.currentIndex > 0 ? 20 : 0) + 1 + (presentation == .portrait ? songHeaderHeight : 0) + 60 + titleHeight
     }
 
-    private func height(_ item: QueueItem) -> CGFloat {
+    private func height(_ item: QueueItem, _ grouped: Set<Int>) -> CGFloat {
         if item.isHead { return headHeight }
         // shortcut: a drag measures gaps as the queue stood when it began, so a drop can settle up to a gap off; recompute per landing if that shows
-        return item.index == player.currentIndex ? middleHeight : rowHeight + gapAbove(item.index)
+        return item.index == player.currentIndex ? middleHeight : rowHeight
+            + (QueueItem.endsWork(item.index, grouped: grouped, current: player.currentIndex) ? Self.workGap : 0)
     }
 
     // Each entry's top in the list's content, from its height and those above it.
     private func tops(_ items: [QueueItem]) -> [CGFloat] {
         var top: CGFloat = 0
+        let grouped = runs.grouped
         return items.map { item in
-            defer { top += height(item) }
+            defer { top += height(item, grouped) }
             return top
         }
     }
@@ -512,10 +515,11 @@ struct NowPlayingQueuePage: View {
     private func landing(for d: QueueDrag) -> Int {
         let items = items
         let tops = tops(items)
+        let grouped = runs.grouped
         guard tops.indices.contains(d.at) else { return d.at }
         let top = tops[d.at] + d.translation + scroll.offset - d.startOffset
         func passed(_ p: Int) -> Bool {
-            let middle = tops[p] + height(items[p]) / 2
+            let middle = tops[p] + height(items[p], grouped) / 2
             return p < d.at ? middle < top + d.probe : middle < top + d.height - d.probe
         }
         let work = player.queue.indices.contains(d.item.index) ? player.queue[d.item.index].work?.workhash : nil
@@ -537,8 +541,9 @@ struct NowPlayingQueuePage: View {
             guard let at = items.firstIndex(of: item), item.isHead || item.index != player.currentIndex else { return }
             let span = QueueItem.span(item)
             let block = items[at ..< min(at + span, items.count)]
-            drag = QueueDrag(item: item, at: at, span: block.count, height: block.reduce(0) { $0 + height($1) },
-                             probe: height(item) / 2, startTop: top - scroll.listY, startOffset: scroll.offset, landing: at)
+            let grouped = runs.grouped
+            drag = QueueDrag(item: item, at: at, span: block.count, height: block.reduce(0) { $0 + height($1, grouped) },
+                             probe: height(item, grouped) / 2, startTop: top - scroll.listY, startOffset: scroll.offset, landing: at)
             scroll.followsCurrent = false
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             autoScroll()
@@ -568,7 +573,8 @@ struct NowPlayingQueuePage: View {
         // below the entries that end up above it
         var rest = items
         rest.removeSubrange(d.at ..< min(d.at + d.span, rest.count))
-        let finalTop = rest.prefix(f).reduce(0) { $0 + height($1) }
+        let grouped = runs.grouped
+        let finalTop = rest.prefix(f).reduce(0) { $0 + height($1, grouped) }
         d.dropTop = d.startTop + finalTop - tops[d.at] - (scroll.offset - d.startOffset)
         withAnimation(.smooth(duration: 0.2)) { drag = d }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
@@ -906,14 +912,17 @@ enum QueueItem: Equatable {
         let heads = Track.workRuns(queue, current: current).heads
         var out: [QueueItem] = []
         for i in queue.indices {
-            if heads.contains(i) {
-                var n = 1
-                while i + n < queue.count, i + n != current, queue[i + n].work?.workhash == queue[i].work?.workhash { n += 1 }
-                out.append(.head(i, count: n))
-            }
+            if heads.contains(i) { out.append(head(at: i, in: queue, current: current)) }
             out.append(.row(i))
         }
         return out
+    }
+
+    // The header of the work whose first movement is at `i`, counting the movements under it.
+    static func head(at i: Int, in queue: [Track], current: Int) -> QueueItem {
+        var n = 1
+        while i + n < queue.count, i + n != current, queue[i + n].work?.workhash == queue[i].work?.workhash { n += 1 }
+        return .head(i, count: n)
     }
 
     // Whether the row at `i` comes straight after a work's movements without being one itself.

@@ -228,7 +228,7 @@ final class AudioPlayer: ObservableObject {
         }
     }
 
-    struct QueueSnapshot: Codable {
+    struct QueueSnapshot: Codable, @unchecked Sendable {
         var queue: [Track]
         var index: Int
         var shuffle: Bool
@@ -292,19 +292,28 @@ final class AudioPlayer: ObservableObject {
         NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.persistQueue() }
+            Task { @MainActor [weak self] in self?.persistQueue(wait: true) }
         }
     }
 
-    private func persistQueue() {
-        guard !queue.isEmpty else {
-            try? FileManager.default.removeItem(at: Self.queueStateURL)
-            return
+    private static let persistence = DispatchQueue(label: "queue-persistence", qos: .utility)
+
+    // Encoding a long queue takes long enough to drop frames, so it happens off the main thread, in order.
+    // `wait` is for when the app is about to be suspended.
+    private func persistQueue(wait: Bool = false) {
+        let snap = queue.isEmpty ? nil : QueueSnapshot(
+            queue: queue, index: index, shuffle: shuffle, baseOrder: baseOrder, time: time,
+            source: source.token, sourceName: sourceName)
+        let url = Self.queueStateURL
+        let save: @Sendable () -> Void = {
+            guard let snap else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            guard let data = try? JSONEncoder().encode(snap) else { return }
+            try? data.write(to: url, options: .atomic)
         }
-        let snap = QueueSnapshot(queue: queue, index: index, shuffle: shuffle, baseOrder: baseOrder, time: time,
-                                 source: source.token, sourceName: sourceName)
-        guard let data = try? JSONEncoder().encode(snap) else { return }
-        try? data.write(to: Self.queueStateURL, options: .atomic)
+        wait ? Self.persistence.sync(execute: save) : Self.persistence.async(execute: save)
     }
 
     private func restoreQueue() {
