@@ -74,6 +74,8 @@ final class AppState {
     var favArtists: [Artist] = []
 
     var showPlayer = false
+    // A queue pull that began below the top only scrolls; the player closes on a pull that starts at the top.
+    var queuePullScrolls = false
     var showLyrics = false
     var lyrics: ParsedLyrics? { didSet { lyricsRevision &+= 1 } }
     // Changes whenever lyrics is set, for views that need to react to it: ParsedLyrics isn't Equatable.

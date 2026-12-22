@@ -3,6 +3,7 @@ import UIKit.UIGestureRecognizerSubclass
 
 struct NowPlayingQueuePage: View {
     @Environment(PlayerStore.self) private var player
+    @Environment(AppState.self) private var app
 
     let song: Song
     let presentation: NowPlayingLyricsPresentation
@@ -38,29 +39,31 @@ struct NowPlayingQueuePage: View {
 
     var body: some View {
             ScrollViewReader { scrollProxy in
+            let runs = runs
             List {
                 Section {
-                    ForEach(previousEntries) { entry in
-                        queueRow(entry, dimmed: true)
-                    }
-                    if !previousEntries.isEmpty {
-                        Color.clear
-                            .frame(height: 20)
-                            .offset(y: middleShift)
-                            .listRowInsets(.init())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+                    ForEach(leadRows) { row in
+                        switch row {
+                        case .track(let entry):
+                            queueRow(entry, dimmed: true, runs: runs)
+                        case .gap:
+                            Color.clear
+                                .frame(height: 20)
+                                .offset(y: middleShift)
+                                .listRowInsets(.init())
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                        case .current:
+                            Color.clear
+                                .frame(height: 1)
+                                .background(ScrollViewFinder { followTouches(in: $0) })
+                                .offset(y: middleShift)
+                                .listRowInsets(.init())
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                        }
                     }
                 }
-
-                Color.clear
-                    .frame(height: 1)
-                    .background(ScrollViewFinder { followTouches(in: $0) })
-                    .offset(y: middleShift)
-                    .id(Self.currentAnchorID)
-                    .listRowInsets(.init())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
 
                 if presentation == .portrait {
                     Group {
@@ -138,7 +141,7 @@ struct NowPlayingQueuePage: View {
                         .listRowBackground(Color.clear)
                     } else {
                         ForEach(upcomingEntries) { entry in
-                            queueRow(entry, dimmed: false)
+                            queueRow(entry, dimmed: false, runs: runs)
                         }
                     }
                 } header: {
@@ -194,8 +197,14 @@ struct NowPlayingQueuePage: View {
                 visibleHeight = height
             }
             .onScrollPhaseChange { old, phase in
-                if phase == .interacting { scroll.followsCurrent = false }
-                if phase == .idle { scroll.followsCurrent = isSongHeaderAtRest }
+                if phase == .interacting {
+                    scroll.followsCurrent = false
+                    app.queuePullScrolls = scroll.offset > 1
+                }
+                if phase == .idle {
+                    scroll.followsCurrent = isSongHeaderAtRest
+                    app.queuePullScrolls = false
+                }
                 if old == .interacting { snap(scrollProxy) }
             }
             .onReceive(NotificationCenter.default.publisher(for: Self.shownNotification)) { _ in
@@ -229,7 +238,31 @@ struct NowPlayingQueuePage: View {
             }
     }
 
-    private static let currentAnchorID = "queue-current"
+    // The row scrolled to is one of the list's own entries, found by its place among them. Looked up as
+    // a separate `.id`, the list built every row before it to find it, which froze a long queue.
+    private static let currentAnchorID = UpcomingQueueEntry.ID(songID: "queue-current", occurrence: 0)
+
+    private enum LeadRow: Identifiable {
+        case track(UpcomingQueueEntry), gap, current
+
+        var id: UpcomingQueueEntry.ID {
+            switch self {
+            case .track(let entry): entry.id
+            case .gap: UpcomingQueueEntry.ID(songID: "queue-gap", occurrence: 0)
+            case .current: NowPlayingQueuePage.currentAnchorID
+            }
+        }
+    }
+
+    // The tracks already played, the space under them and the anchor of the current track.
+    private var leadRows: [LeadRow] {
+        let d = fresh
+        if let made = d.lead { return made }
+        let previous = previousEntries
+        let made = previous.map(LeadRow.track) + (previous.isEmpty ? [] : [.gap]) + [.current]
+        d.lead = made
+        return made
+    }
     @State private var scroll = ScrollState()
     @ScaledMetric(relativeTo: .body) private var rowHeight = NowPlayingQueueRow.baseHeight
     @State private var visibleHeight: CGFloat = 0
@@ -318,7 +351,49 @@ struct NowPlayingQueuePage: View {
         }
     }
 
+    // What the list is built from depends only on the queue and the position in it, so it is worked
+    // out once for those rather than on every redraw: with thousands of tracks each pass is slow.
+    private final class Derived {
+        var key: [Int] = []
+        var runs: (heads: Set<Int>, grouped: Set<Int>)?
+        var items: [QueueItem]?
+        var previous: [UpcomingQueueEntry]?
+        var upcoming: [UpcomingQueueEntry]?
+        var lead: [LeadRow]?
+    }
+
+    @State private var derived = Derived()
+
+    private var fresh: Derived {
+        let key = [player.queueRevision, player.currentIndex]
+        if derived.key != key {
+            derived.key = key
+            derived.runs = nil
+            derived.items = nil
+            derived.previous = nil
+            derived.upcoming = nil
+            derived.lead = nil
+        }
+        return derived
+    }
+
     private var previousEntries: [UpcomingQueueEntry] {
+        let d = fresh
+        if let made = d.previous { return made }
+        let made = makePreviousEntries()
+        d.previous = made
+        return made
+    }
+
+    private var upcomingEntries: [UpcomingQueueEntry] {
+        let d = fresh
+        if let made = d.upcoming { return made }
+        let made = makeUpcomingEntries()
+        d.upcoming = made
+        return made
+    }
+
+    private func makePreviousEntries() -> [UpcomingQueueEntry] {
         guard player.currentIndex > 0 else { return [] }
         var occurrences: [String: Int] = [:]
         return (0 ..< min(player.currentIndex, player.queue.count)).map { index in
@@ -333,7 +408,7 @@ struct NowPlayingQueuePage: View {
         }
     }
 
-    private var upcomingEntries: [UpcomingQueueEntry] {
+    private func makeUpcomingEntries() -> [UpcomingQueueEntry] {
         var occurrences: [String: Int] = [:]
         return player.unplayedQueueIndices.compactMap { index in
             guard player.queue.indices.contains(index) else {
@@ -405,18 +480,28 @@ struct NowPlayingQueuePage: View {
     @ScaledMetric(relativeTo: .body) private var headHeight = QueueWorkHead.baseHeight
 
     private var runs: (heads: Set<Int>, grouped: Set<Int>) {
-        Track.workRuns(player.queue, current: player.currentIndex)
+        let d = fresh
+        if let made = d.runs { return made }
+        let made = Track.workRuns(player.queue, current: player.currentIndex)
+        d.runs = made
+        return made
     }
 
-    private var items: [QueueItem] { QueueItem.list(player.queue, current: player.currentIndex) }
+    private var items: [QueueItem] {
+        let d = fresh
+        if let made = d.items { return made }
+        let made = QueueItem.list(player.queue, current: player.currentIndex)
+        d.items = made
+        return made
+    }
 
     // Space above a row that follows a work's movements without being one, so it doesn't read as part
     // of the work. A header brings its own space above it.
     private static let workGap: CGFloat = 14
 
-    private func queueRow(_ entry: UpcomingQueueEntry, dimmed: Bool) -> some View {
+    private func queueRow(_ entry: UpcomingQueueEntry, dimmed: Bool,
+                          runs: (heads: Set<Int>, grouped: Set<Int>)) -> some View {
         let i = entry.queueIndex
-        let runs = runs
         let current = player.currentIndex
         let head = runs.heads.contains(i) ? QueueItem.head(at: i, in: player.queue, current: current) : nil
         return NowPlayingQueueRow(

@@ -140,3 +140,17 @@ struct TokenRefreshTests {
         #expect(!API.pastHalfLife("not-a-jwt", now: Date()))
     }
 }
+
+struct ArtworkSwipeTests {
+    @Test func theCoversInViewAreTheNearestTrackAndItsNeighbours() {
+        #expect(ArtworkSwipe.near(4, count: 10) == [3, 4, 5])
+        #expect(ArtworkSwipe.near(4.4, count: 10) == [3, 4, 5])
+        #expect(ArtworkSwipe.near(4.6, count: 10) == [4, 5, 6])
+        #expect(ArtworkSwipe.near(0, count: 10) == [0, 1])
+        #expect(ArtworkSwipe.near(9.3, count: 10) == [8, 9])
+        // pulled past either end
+        #expect(ArtworkSwipe.near(-0.4, count: 3) == [0, 1])
+        #expect(ArtworkSwipe.near(0, count: 1) == [0])
+        #expect(ArtworkSwipe.near(0, count: 0).isEmpty)
+    }
+}

@@ -15,6 +15,8 @@ final class PlayerStore {
     var shuffleOn: Bool = false
     var loopMode: AudioPlayer.LoopMode = .off
     var queueTracks: [Track] = []
+    // Goes up with every change to the queue, for work that only needs redoing then.
+    var queueRevision = 0
     var queueIndex: Int = 0
 
     @ObservationIgnored private var cancellables: Set<AnyCancellable> = []
@@ -44,7 +46,10 @@ final class PlayerStore {
 
         player.$queue
             .receive(on: RunLoop.main)
-            .sink { [weak self] in self?.queueTracks = $0 }
+            .sink { [weak self] in
+                self?.queueTracks = $0
+                self?.queueRevision &+= 1
+            }
             .store(in: &cancellables)
 
         player.$index

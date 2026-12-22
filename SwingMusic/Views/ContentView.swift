@@ -28,7 +28,7 @@ struct ContentView: View {
             }
             .popupCloseButtonStyle(.none)
             .popupBarCustomizer { $0.tintColor = .label }
-            .popupInteractionStyle(.drag)
+            .popupInteractionStyle(state.queuePullScrolls ? .none : .drag)
             .onReceive(player.$current.map { $0 != nil }.removeDuplicates()) { barPresented = $0 }
             .onChange(of: state.lyricsRevision) { _, _ in
                 LyricsStore.shared.update(from: state.lyrics)
