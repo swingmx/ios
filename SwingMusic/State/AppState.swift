@@ -564,6 +564,7 @@ final class AppState {
 
         let found = parseLyrics(response, trackDuration: track.duration)
         guard !found.lines.isEmpty, !Task.isCancelled, lyricsTrackHash == track.trackhash else { return }
+        print("✨ Sync: Wort-für-Wort-Lyrics: \(found.lines.filter { $0.words?.isEmpty == false }.count) von \(found.lines.count) Zeilen")
         lyrics = found
     }
 

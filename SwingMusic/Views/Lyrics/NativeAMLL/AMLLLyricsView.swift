@@ -1570,7 +1570,8 @@ struct NativeAMLLLyricsView: View {
     }
 
     private func applyFallback() {
-        guard engine.state == .empty, let track = AudioPlayer.shared.current,
+        // Also once the app's lyrics show: the word-by-word timing comes after the lines.
+        guard engine.state == .empty || engine.isFallback, let track = AudioPlayer.shared.current,
               appState.lyricsTrackHash == track.trackhash else { return }
         let id = track.id
         engine.useFallback(appLyrics, trackID: id)

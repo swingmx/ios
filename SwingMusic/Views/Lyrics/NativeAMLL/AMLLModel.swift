@@ -30,7 +30,7 @@ final class AMLLEngine: ObservableObject {
     enum State { case idle, loading, ready, empty }
 
     private(set) var loadedID: String?
-    private var isFallback = false
+    private(set) var isFallback = false
     private var fallbackSignature = ""
 
     // Forgets the loaded track, for when lyrics aren't on screen.
@@ -54,7 +54,8 @@ final class AMLLEngine: ObservableObject {
         guard state == .empty || isFallback, loadedID == nil || loadedID == trackID,
               let parsed, parsed.synced, !parsed.lines.isEmpty else { return }
         let src = parsed.lines.filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
-        let signature = trackID + "|" + src.map { "\($0.time)|\($0.text)" }.joined(separator: "\n")
+        // The words count too: word-by-word timing arrives after the line timing, same lines.
+        let signature = trackID + "|" + src.map { "\($0.time)|\($0.text)|\($0.words?.count ?? 0)" }.joined(separator: "\n")
         if isFallback, signature == fallbackSignature { return }
         var out: [AMLLLine] = []
         for (i, l) in src.enumerated() {
@@ -83,7 +84,8 @@ final class AMLLEngine: ObservableObject {
         syncedBy = nil
         provider = nil
         state = .ready
-        print("🎤 AMLL: Zeilen-Lyrics der App als Ersatz (\(out.count) Zeilen)")
+        let timed = src.filter { $0.words?.isEmpty == false }.count
+        print("🎤 AMLL: Lyrics der App (\(out.count) Zeilen, \(timed) Wort für Wort)")
     }
 
     func activeIndex(at t: Double) -> Int {
