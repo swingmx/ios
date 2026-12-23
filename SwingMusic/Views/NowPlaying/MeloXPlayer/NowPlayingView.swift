@@ -71,6 +71,7 @@ struct NowPlayingView: View {
                     let _ = AnimatedCover.remember(song)
                     FullScreenMotionCover(
                         albumhash: song.albumhash,
+                        image: song.image,
                         isPlaying: player.isPlaying,
                         visible: page == .artwork
                     )

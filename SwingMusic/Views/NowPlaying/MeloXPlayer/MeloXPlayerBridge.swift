@@ -435,9 +435,11 @@ final class DeviceTilt {
 // to lyrics or the queue it softens and fades out.
 struct FullScreenMotionCover: View {
     let albumhash: String
+    var image: String = ""
     let isPlaying: Bool
     let visible: Bool
     @AppStorage(AnimatedCover.settingKey) private var enabled = true
+    @AppStorage(OnDeviceDepth.settingKey) private var onDevice = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cover: UIImage?
     @State private var depth: UIImage?
@@ -466,9 +468,14 @@ struct FullScreenMotionCover: View {
         .allowsHitTesting(false)
         .onChange(of: shows, initial: true) { _, now in MotionCoverState.shared.fullScreen = now }
         .onDisappear { MotionCoverState.shared.fullScreen = false }
-        .task(id: albumhash + (enabled ? "1" : "0")) {
+        .task(id: albumhash + (enabled ? "1" : "0") + (onDevice ? "d" : "")) {
             cover = nil; depth = nil
             guard enabled else { return }
+            if onDevice, let made = await OnDeviceDepth.pair(albumhash: albumhash, image: image) {
+                guard !Task.isCancelled else { return }
+                cover = made.cover; depth = made.depth
+                return
+            }
             async let c = AnimatedCover.serverFile(albumhash: albumhash, suffix: "-cover", ext: "jpg")
             async let d = AnimatedCover.serverFile(albumhash: albumhash, suffix: "-depth", ext: "png")
             let (cu, du) = await (c, d)

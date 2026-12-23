@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppState.self) var state
     @AppStorage(AnimatedCover.settingKey) private var animatedCovers = true
+    @AppStorage(OnDeviceDepth.settingKey) private var onDevice3D = false
     @AppStorage(preferWordByWordKey) private var preferWordByWord = false
     @AppStorage(Net.allowInsecureTLSKey) private var allowInsecureTLS = false
     @AppStorage(ShakeToReport.key) private var shakeToReport = false
@@ -122,6 +123,22 @@ struct SettingsView: View {
                     }
                 }
                 .tint(.green)
+
+                Toggle(isOn: $onDevice3D) {
+                    HStack {
+                        Image(systemName: "cube.transparent")
+                            .foregroundStyle(.blue)
+                            .frame(width: 28)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("3D Covers on iPhone")
+                            Text("Works out the depth of each cover on this iPhone, without the server. Once per album.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .tint(.green)
+                .disabled(!animatedCovers)
 
                 Toggle(isOn: $preferWordByWord) {
                     HStack {

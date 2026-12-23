@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		1E222EBE49A5F2C9FFB6711A /* OnDeviceDepth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50F486C992621BA48C378BB3 /* OnDeviceDepth.swift */; };
+		DA87666B37AB0D120CF56597 /* DepthAnythingV2SmallF16INT8.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = D9EECE9AF329BEF1055B6380 /* DepthAnythingV2SmallF16INT8.mlpackage */; };
 		00EBAD8D822788E44BCE7F15 /* NowPlayingBottomControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = C16C8880DC49EDC3AAF98DED /* NowPlayingBottomControls.swift */; };
 		083581AB7DE98FD65FD439D9 /* EqualizerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39534673CD91E61FB99B75CC /* EqualizerSheet.swift */; };
 		6785935FB37AC7C57FEFA753 /* WideMiniBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E472EB1E5C2C9AB65B334DA /* WideMiniBar.swift */; };
@@ -207,6 +209,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		50F486C992621BA48C378BB3 /* OnDeviceDepth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceDepth.swift; sourceTree = "<group>"; };
+		D9EECE9AF329BEF1055B6380 /* DepthAnythingV2SmallF16INT8.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = DepthAnythingV2SmallF16INT8.mlpackage; sourceTree = "<group>"; };
 		011ADA806AD741F6F7E82129 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		01EBB06F6166A8A11BA9D066 /* NowPlayingSongActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingSongActions.swift; sourceTree = "<group>"; };
 		054BF0128FAF90D07AA8CA07 /* Fixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fixtures.swift; sourceTree = "<group>"; };
@@ -600,6 +604,8 @@
 				938B7F92F9D2AFAEBCD123EA /* LyricsStyle.swift */,
 				2987D9B58CB7877CE12E85EA /* MeloXPlayerBridge.swift */,
 				B68C3B42261A5F29F16C6EAC /* DepthParallax.metal */,
+				50F486C992621BA48C378BB3 /* OnDeviceDepth.swift */,
+				D9EECE9AF329BEF1055B6380 /* DepthAnythingV2SmallF16INT8.mlpackage */,
 				7C1ADDD9E5F528C23DC59C8B /* AudioQualityBadge.swift */,
 				368AB4BD87597A1092A08FF3 /* MusicQualityStub.swift */,
 				7FDBCC97AC4D171B06C51BE4 /* NowPlayingArtistsSheet.swift */,
@@ -1002,6 +1008,8 @@
 				676055409989D541C3C724C6 /* LyricsTranslationDisplayMode.swift in Sources */,
 				437214F76A0B08A8C68FCC0D /* MeloXPlayerBridge.swift in Sources */,
 				B92997B8A43159026FA2A3F8 /* DepthParallax.metal in Sources */,
+				1E222EBE49A5F2C9FFB6711A /* OnDeviceDepth.swift in Sources */,
+				DA87666B37AB0D120CF56597 /* DepthAnythingV2SmallF16INT8.mlpackage in Sources */,
 				6FBCE69CD903BF8CB0E29915 /* AudioQualityBadge.swift in Sources */,
 				EF915842EFC031B3735C2737 /* MixArtwork.swift in Sources */,
 				CEAC5275F2D0ECB786132289 /* MixDetailView.swift in Sources */,
