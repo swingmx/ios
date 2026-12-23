@@ -165,10 +165,12 @@ private enum LayerBlur {
 enum AMLLHeat {
     static var hot: Bool { ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue }
 
+    // The display's full rate: a lower cap here held the whole screen down (40 Hz on a 120 Hz
+    // phone), the cover's move into the lyrics too. Only a hot phone drops to 60.
     static var frameRate: CAFrameRateRange {
-        ProcessInfo.processInfo.thermalState == .nominal
+        hot
             ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
-            : CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)
+            : CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
     }
 }
 
@@ -879,6 +881,9 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
     var active = true {
         didSet {
             guard active != oldValue else { return }
+            #if DEBUG
+            print(String(format: "AMLL active=%@ at %.2f", active ? "yes" : "no", CACurrentMediaTime()))
+            #endif
             if active { isSeeking = true; wake() } else { link?.isPaused = true }
         }
     }
@@ -950,8 +955,8 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
 
     deinit { link?.invalidate() }
 
-    private static let fast = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
-    private static let slow = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+    private static var fast: CAFrameRateRange { AMLLHeat.frameRate }
+    private static var slow: CAFrameRateRange { AMLLHeat.frameRate }
 
     private var now: Double {
         if debugFakePlay { return playing ? anchorTime + (CACurrentMediaTime() - anchorHost) : anchorTime }
@@ -1007,6 +1012,10 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
     }
 
     private func rebuild() {
+        #if DEBUG
+        let probe = CACurrentMediaTime()
+        defer { print(String(format: "AMLL rebuild %.1f ms at %.2f", (CACurrentMediaTime() - probe) * 1000, probe)) }
+        #endif
         builtWidth = bounds.width
         groups.forEach { $0.layer.removeFromSuperlayer() }
         creditsGroup?.layer.removeFromSuperlayer()
@@ -1078,6 +1087,13 @@ final class AMLLPlayerUIView: UIView, UIScrollViewDelegate {
     }
 
     fileprivate func tick(_ link: CADisplayLink) {
+        #if DEBUG
+        let probe = CACurrentMediaTime()
+        defer {
+            let ms = (CACurrentMediaTime() - probe) * 1000
+            if ms > 4 { print(String(format: "AMLL tick %.1f ms at %.2f", ms, probe)) }
+        }
+        #endif
         let dt = lastTick == 0 ? 1.0 / 60 : min(0.1, link.timestamp - lastTick)
         lastTick = link.timestamp
         guard !groups.isEmpty else { return }

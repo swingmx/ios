@@ -273,6 +273,8 @@ enum DebugCapture {
 
     static func runIfRequested(state: AppState) {
         guard let route = UserDefaults.standard.string(forKey: "captureRoute"), !route.isEmpty else { return }
+        // Line by line, so a console reading along gets every line, even when the app is stopped.
+        setvbuf(stdout, nil, _IOLBF, 0)
         UserDefaults.standard.removeObject(forKey: "captureRoute")
         UserDefaults.standard.synchronize()
         Task { await go(route: route, state: state) }
@@ -376,10 +378,19 @@ enum DebugCapture {
             try? await Task.sleep(nanoseconds: 800_000_000)
             state.showPlayer = true
         case "queuecycle", "lyricscycle":
-            // Measuring only: opens the player, then switches to the queue (or lyrics) and back, again and again.
+            FrameGapLogger.start()
             var list: [Track] = []
-            if let album { list = (try? await API.shared.albumTracks(album.albumhash)) ?? [] }
-            if list.isEmpty { list = state.topTracks }
+            if let q = UserDefaults.standard.string(forKey: "captureSong") {
+                let hits = (try? await API.shared.search(q))?.tracks ?? []
+                let match = hits.filter { $0.title.localizedCaseInsensitiveContains(q) }
+                list = match.isEmpty ? hits : match
+                print("CAPTURE song \(q): \(list.first.map { "\($0.title) – \($0.allArtists)" } ?? "nicht gefunden")")
+                // The song asked for, or nothing: never some other song.
+                if list.isEmpty { return }
+            } else {
+                if let album { list = (try? await API.shared.albumTracks(album.albumhash)) ?? [] }
+                if list.isEmpty { list = state.topTracks }
+            }
             if let first = list.first { state.player.play(first, from: list, source: .library) }
             NowPlayingView.debugStartPage = .artwork
             try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -404,6 +415,29 @@ enum DebugCapture {
         default:
             break
         }
+    }
+}
+#endif
+
+#if DEBUG
+// Measuring only: prints every frame the main thread missed (a gap well over the display's frame time).
+@MainActor
+final class FrameGapLogger: NSObject {
+    static let shared = FrameGapLogger()
+    private var link: CADisplayLink?
+    private var last: CFTimeInterval = 0
+    static func start() {
+        guard shared.link == nil else { return }
+        let l = CADisplayLink(target: shared, selector: #selector(tick(_:)))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        l.add(to: .main, forMode: .common)
+        shared.link = l
+    }
+    @objc private func tick(_ l: CADisplayLink) {
+        defer { last = l.timestamp }
+        guard last > 0 else { return }
+        let gap = (l.timestamp - last) * 1000
+        if gap > 20 { print(String(format: "GAP %.0f ms at %.2f", gap, l.timestamp)) }
     }
 }
 #endif
