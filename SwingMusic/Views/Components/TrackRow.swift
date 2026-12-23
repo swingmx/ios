@@ -198,12 +198,28 @@ struct TrackRow: View {
         }
         // A movement is a single line, so its row is as short as the menu button allows.
         .padding(.horizontal, DetailLayout.inset).padding(.vertical, work?.isWork == false ? 1 : 8)
-        .pullActions(
-            leading: PullAction(label: "Add to queue", icon: "text.badge.plus", armedColor: .green) {
-                AudioPlayer.shared.addLast(track)
-            },
-            trailing: favoritePullAction
-        )
+        // The system's own swipe actions: left to right adds to the queue (a full swipe does it at
+        // once) or to a playlist, right to left toggles the favorite. Outside a List they need the
+        // scroll view's trackSwipeContainer().
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button { AudioPlayer.shared.addLast(track) } label: {
+                Label("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+            }
+            .tint(.indigo)
+            Button { state.requestedTrackForPlaylist = track } label: {
+                Label("Add to Playlist", systemImage: "text.badge.plus")
+            }
+            .tint(.orange)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            let isFavorite = state.isTrackFavorite(track)
+            Button {
+                Task { await state.setTrackFavorite(track, !isFavorite) }
+            } label: {
+                Label(isFavorite ? "Unfavorite" : "Favorite", systemImage: isFavorite ? "heart.slash.fill" : "heart.fill")
+            }
+            .tint(.pink)
+        }
     }
 
 
@@ -241,17 +257,6 @@ struct TrackRow: View {
 
     private func viewArtist(_ a: TrackArtist) {
         state.navigationTarget = .artist(Artist(stub: a.artisthash, name: a.name))
-    }
-
-    private var favoritePullAction: PullAction {
-        let isFavorite = state.isTrackFavorite(track)
-        return PullAction(
-            label: isFavorite ? "Remove" : "Add to favorites",
-            icon: isFavorite ? "heart.slash.fill" : "heart.fill",
-            armedColor: .red
-        ) {
-            Task { await state.setTrackFavorite(track, !isFavorite) }
-        }
     }
 
     @ViewBuilder
