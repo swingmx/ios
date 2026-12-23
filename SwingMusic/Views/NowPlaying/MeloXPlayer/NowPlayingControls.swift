@@ -558,6 +558,17 @@ struct NowPlayingPageSelector: View {
     @Binding var page: NowPlayingPage
 
     var body: some View {
+        selectorBody
+        #if DEBUG
+            .onReceive(NotificationCenter.default.publisher(for: .init("debugTapPage"))) { n in
+                guard let d = n.object as? NowPlayingPage else { return }
+                let target: NowPlayingPage = page == d ? .artwork : d
+                withAnimation(NowPlayingPageTransition.selectionAnimation(from: page, to: target)) { page = target }
+            }
+        #endif
+    }
+
+    private var selectorBody: some View {
         Group {
             if player.currentSong?.isPodcastProgram == true {
                 HStack {

@@ -24,6 +24,10 @@ struct NowPlayingView: View {
     @State private var showsTextPVLandscapeSuggestion = false
     @State private var isQueueSongHeaderHidden = false
     @State private var queueSongHeaderOffset: CGFloat = 0
+    // While the queue slides in, its rows are measured mid-slide, so the header and the cover
+    // shrinking into it went 400 points down first and crawled back up. They wait at the top instead.
+    @State private var holdsQueueHeader = false
+    @State private var queueHeaderHold = 0
     @State private var artworkPageFrame = CGRect.zero
     @State private var entersPageFromHiddenQueue = false
     @State private var transitionSourcePage: NowPlayingPage
@@ -189,6 +193,14 @@ struct NowPlayingView: View {
         }
         .onChange(of: page) { _, newPage in
             if newPage == .queue {
+                holdsQueueHeader = true
+                queueHeaderHold &+= 1
+                let hold = queueHeaderHold
+                Task {
+                    try? await Task.sleep(for: .milliseconds(650))
+                    guard hold == queueHeaderHold else { return }
+                    withAnimation(.smooth(duration: 0.25)) { holdsQueueHeader = false }
+                }
                 NotificationCenter.default.post(name: NowPlayingQueuePage.shownNotification, object: nil)
             }
             if newPage == .lyrics,
@@ -760,7 +772,7 @@ struct NowPlayingView: View {
     }
 
     private var sharedPortraitSongHeaderOffset: CGFloat {
-        page == .queue ? queueSongHeaderOffset : 0
+        page == .queue && !holdsQueueHeader ? queueSongHeaderOffset : 0
     }
 
     private func pageContentTransition(

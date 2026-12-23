@@ -36,7 +36,8 @@ struct FavoritesView: View {
         .squeezeMiniPlayer(state)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { AmbientBackground() }
-        .detailScrollTitle("Favorites", after: 40)
+        // The system's large title, as on Library and Search.
+        .navigationTitle("Favorites")
         .navigationDestination(for: FavRoute.self) { route in
             switch route {
             case .albums: FavoriteAlbumsGridView()
@@ -52,18 +53,12 @@ struct FavoritesView: View {
 
     // MARK: Header
 
-    // Drawn in the page rather than as the navigation title, so it shares the sections' left edge.
     private var header: some View {
         VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Favorites")
-                    .font(.largeTitle.bold())
-                    .foregroundStyle(.primary)
-                Text(summary)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, DetailLayout.inset)
+            Text(summary)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, DetailLayout.inset)
 
             if !state.favTracks.isEmpty {
                 // pads itself by the same inset

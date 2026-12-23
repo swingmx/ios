@@ -375,6 +375,21 @@ enum DebugCapture {
             NowPlayingView.debugStartPage = .artwork
             try? await Task.sleep(nanoseconds: 800_000_000)
             state.showPlayer = true
+        case "queuecycle", "lyricscycle":
+            // Measuring only: opens the player, then switches to the queue (or lyrics) and back, again and again.
+            var list: [Track] = []
+            if let album { list = (try? await API.shared.albumTracks(album.albumhash)) ?? [] }
+            if list.isEmpty { list = state.topTracks }
+            if let first = list.first { state.player.play(first, from: list, source: .library) }
+            NowPlayingView.debugStartPage = .artwork
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            state.showPlayer = true
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            let target: NowPlayingPage = route == "queuecycle" ? .queue : .lyrics
+            for _ in 0..<12 {
+                NotificationCenter.default.post(name: .init("debugTapPage"), object: target)
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
         case "player", "miniplay":
             var tracks: [Track] = []
             if let album { tracks = (try? await API.shared.albumTracks(album.albumhash)) ?? [] }
