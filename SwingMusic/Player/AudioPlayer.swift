@@ -1368,7 +1368,12 @@ extension AudioPlayer {
         }
         // The server makes it (motion_render.py on the Pi), or has Apple's own; while it is still
         // being made the cover stays still and the next play picks it up.
-        let url = await AnimatedCover.serverVideo(albumhash: track.albumhash, square: !tall)
+        // With "3D Covers on iPhone" the iPhone makes it itself; the server's is the fallback.
+        var url: URL?
+        if tall, UserDefaults.standard.bool(forKey: OnDeviceDepth.settingKey) {
+            url = await OnDeviceDepth.lockScreenVideo(albumhash: track.albumhash, image: track.image)
+        }
+        if url == nil { url = await AnimatedCover.serverVideo(albumhash: track.albumhash, square: !tall) }
         // A replaced video needs a new ID, or the lock screen keeps the old one.
         let version = url.flatMap { (try? $0.resourceValues(forKeys: [.fileSizeKey]))?.fileSize }.map { "-\($0)" } ?? ""
         guard let url, current?.trackhash == track.trackhash else { return }
