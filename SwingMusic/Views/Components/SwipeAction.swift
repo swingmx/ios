@@ -20,6 +20,7 @@ struct PullActions: ViewModifier {
 
     // Padding on each side of the revealed content; an action arms once its content shows with this much room around it.
     private static let contentInset: CGFloat = 18
+    private static let idleColor = Color(.systemGray3)
 
     // Positive reveals the leading action, negative the trailing one.
     @State private var offset: CGFloat = 0

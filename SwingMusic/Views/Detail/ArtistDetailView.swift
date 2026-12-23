@@ -176,8 +176,8 @@ struct ArtistDetailView: View {
                     if !similar.isEmpty {
                         similarArtistsSection
                     }
-                    if !isOfflineCopy, let stats = d.stats, !stats.isEmpty {
-                        StatsRow(stats: stats, color: d.artist.color)
+                    if !isOfflineCopy, let listening = d.listening {
+                        StatsRow(listening: listening, color: d.artist.color)
                     }
                 } else if loading {
                     ProgressView().tint(.secondary).frame(maxWidth: .infinity, minHeight: 200)
