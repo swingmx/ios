@@ -275,6 +275,7 @@ enum DebugCapture {
         guard let route = UserDefaults.standard.string(forKey: "captureRoute"), !route.isEmpty else { return }
         // Line by line, so a console reading along gets every line, even when the app is stopped.
         setvbuf(stdout, nil, _IOLBF, 0)
+        FrameGapLogger.start()
         UserDefaults.standard.removeObject(forKey: "captureRoute")
         UserDefaults.standard.synchronize()
         Task { await go(route: route, state: state) }
@@ -432,12 +433,24 @@ final class FrameGapLogger: NSObject {
         l.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         l.add(to: .main, forMode: .common)
         shared.link = l
+        var lastCPU = cpu(), lastWall = CACurrentMediaTime()
+        Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
+            let c = cpu(), w = CACurrentMediaTime()
+            print(String(format: "CPU %.1f%%", (c - lastCPU) / (w - lastWall) * 100))
+            lastCPU = c; lastWall = w
+        }
+    }
+
+    private static func cpu() -> Double {
+        var u = rusage()
+        getrusage(RUSAGE_SELF, &u)
+        return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1_000_000
     }
     @objc private func tick(_ l: CADisplayLink) {
         defer { last = l.timestamp }
         guard last > 0 else { return }
         let gap = (l.timestamp - last) * 1000
-        if gap > 20 { print(String(format: "GAP %.0f ms at %.2f", gap, l.timestamp)) }
+        if gap > 20, UserDefaults.standard.bool(forKey: "logGaps") { print(String(format: "GAP %.0f ms at %.2f", gap, l.timestamp)) }
     }
 }
 #endif
