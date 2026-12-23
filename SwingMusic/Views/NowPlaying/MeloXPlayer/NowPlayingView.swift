@@ -714,11 +714,11 @@ struct NowPlayingView: View {
         let inner = size.width - portraitHorizontalPadding * 2
         let artworkSize = max(
             170,
-            min(inner + 16, size.height - NowPlayingBottomControls.coreHeight - 92 - NowPlayingSourceHeader.height)
+            min(inner + 16, size.height - NowPlayingBottomControls.coreHeight - 92)
         )
         return CGRect(
             x: (inner - artworkSize) / 2,
-            y: 8 + NowPlayingSourceHeader.height,
+            y: 8,
             width: artworkSize,
             height: artworkSize
         )

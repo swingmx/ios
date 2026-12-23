@@ -43,7 +43,6 @@ struct NowPlayingArtworkPage: View {
                     proxy.size.height
                         - NowPlayingBottomControls.coreHeight
                         - 92
-                        - NowPlayingSourceHeader.height
                 )
             )
             let displayedArtworkSize =
@@ -55,8 +54,6 @@ struct NowPlayingArtworkPage: View {
                 )
 
             VStack(spacing: 0) {
-                NowPlayingSourceHeader()
-
                 Spacer(minLength: 8)
 
                 ZStack {
@@ -132,8 +129,7 @@ struct NowPlayingArtworkPage: View {
                     )
                 }
 
-                // fixed, so extra height goes above the controls instead of between the image and the title
-                Color.clear.frame(height: 18)
+                Spacer(minLength: 22)
 
                 HStack(spacing: 14) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -158,8 +154,6 @@ struct NowPlayingArtworkPage: View {
 
                     NowPlayingSongActions(song: song)
                 }
-
-                Spacer(minLength: 0)
             }
             .padding(.bottom, NowPlayingBottomControls.coreHeight)
             .frame(width: proxy.size.width, height: proxy.size.height)
