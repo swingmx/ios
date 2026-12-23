@@ -386,7 +386,12 @@ struct LoopingVideo: UIViewRepresentable {
 @MainActor
 final class MotionCoverState {
     static let shared = MotionCoverState()
-    var fullScreen = false
+    // The album whose moving cover fills the top; only that album's square cover steps aside, so
+    // the next track's cover stays in sight until its own moving one is ready.
+    var fullScreenAlbum: String?
+    // How far the cover carousel has been swiped from the playing track, in pages (signed). The
+    // moving cover goes along, like the square one it stands in for.
+    var swipe: CGFloat = 0
 }
 
 // The phone's tilt, for the 3D cover on the player screen: how far it leans left/right and
@@ -443,9 +448,11 @@ struct FullScreenMotionCover: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cover: UIImage?
     @State private var depth: UIImage?
+    // The album the loaded pictures belong to: a new track's album never shows the last one's.
+    @State private var loadedFor: String?
 
     var body: some View {
-        let ready = enabled && cover != nil && depth != nil
+        let ready = enabled && cover != nil && depth != nil && loadedFor == albumhash
         let shows = ready && visible
         GeometryReader { proxy in
             if let cover, let depth, ready {
@@ -458,6 +465,7 @@ struct FullScreenMotionCover: View {
                             .init(color: .clear, location: 1),
                         ], startPoint: .top, endPoint: .bottom)
                     }
+                    .offset(x: -MotionCoverState.shared.swipe * proxy.size.width)
                     .opacity(shows ? 1 : 0)
                     .blur(radius: shows ? 0 : 24)
                     .scaleEffect(shows ? 1 : 1.08, anchor: .top)
@@ -466,21 +474,21 @@ struct FullScreenMotionCover: View {
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
-        .onChange(of: shows, initial: true) { _, now in MotionCoverState.shared.fullScreen = now }
-        .onDisappear { MotionCoverState.shared.fullScreen = false }
+        .onChange(of: shows, initial: true) { _, now in MotionCoverState.shared.fullScreenAlbum = now ? albumhash : nil }
+        .onDisappear { MotionCoverState.shared.fullScreenAlbum = nil }
         .task(id: albumhash + (enabled ? "1" : "0") + (onDevice ? "d" : "")) {
             cover = nil; depth = nil
             guard enabled else { return }
             if onDevice, let made = await OnDeviceDepth.pair(albumhash: albumhash, image: image) {
                 guard !Task.isCancelled else { return }
-                cover = made.cover; depth = made.depth
+                cover = made.cover; depth = made.depth; loadedFor = albumhash
                 return
             }
             async let c = AnimatedCover.serverFile(albumhash: albumhash, suffix: "-cover", ext: "jpg")
             async let d = AnimatedCover.serverFile(albumhash: albumhash, suffix: "-depth", ext: "png")
             let (cu, du) = await (c, d)
             guard let cu, let du, let ci = UIImage(contentsOfFile: cu.path), let di = UIImage(contentsOfFile: du.path) else { return }
-            cover = ci; depth = di
+            cover = ci; depth = di; loadedFor = albumhash
         }
     }
 }

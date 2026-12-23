@@ -25,8 +25,8 @@ struct NowPlayingPortraitArtwork: View {
         )
         // With the moving cover filling the top of the screen, the square one steps aside.
         // Only the playing cover gives way to the moving one; the neighbours stay for the swipe.
-        .opacity(isArtworkPage && isTransitionTarget && MotionCoverState.shared.fullScreen ? 0 : 1)
-        .animation(.smooth(duration: 0.6), value: MotionCoverState.shared.fullScreen)
+        .opacity(isArtworkPage && isTransitionTarget && MotionCoverState.shared.fullScreenAlbum == song.albumhash ? 0 : 1)
+        .animation(.smooth(duration: 0.6), value: MotionCoverState.shared.fullScreenAlbum)
         .scaleEffect(bounceScale)
         // Only the shadow takes this timing: a cover whose size followed it while its place followed
         // the page's own animation drifted off centre on play and pause.
@@ -167,6 +167,7 @@ struct NowPlayingArtworkCarousel<Cover: View>: View {
             .onAppear { follow(animated: false) }
             .onChange(of: player.currentIndex) { old, new in
                 if new == pending { pending = nil }
+                publishSwipe()
                 let adjacent: Bool = abs(new - old) == 1
                 follow(animated: adjacent)
             }
@@ -233,6 +234,15 @@ struct NowPlayingArtworkCarousel<Cover: View>: View {
 
     private func moved(to x: CGFloat) {
         if step > 0 { page = x / step }
+        publishSwipe()
+    }
+
+    // How far the pages are from the playing track, for the moving cover to go along.
+    private func publishSwipe() {
+        guard isEnabled, !clipped else { return }
+        let s = page - CGFloat(player.currentIndex)
+        let value = abs(s) < 0.001 ? 0 : s
+        if MotionCoverState.shared.swipe != value { MotionCoverState.shared.swipe = value }
     }
 
     private func settled() {
