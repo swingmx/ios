@@ -19,6 +19,10 @@ final class DownloadManager: ObservableObject {
         let name: String
         let image: String
         var trackHashes: [String]
+        // A playlist's uploaded cover, kept for offline; absent on groups saved before it was.
+        var cover: String? = nil
+
+        var coverURL: URL? { cover.flatMap { API.shared.playlistImg($0) } }
     }
 
     enum DownloadState: Equatable {
@@ -137,10 +141,21 @@ final class DownloadManager: ObservableObject {
                 downloadGroups.append(group)
             }
             saveGroups()
+            if let url = group.coverURL { Task { await cacheOfflineImages([url]) } }
         }
         for track in tracks {
             download(track)
         }
+    }
+
+    // A downloaded playlist learns its cover, or a changed one, the next time it is opened online:
+    // one downloaded before covers were kept has none.
+    func setCover(_ cover: String?, forGroup id: String) {
+        guard let i = downloadGroups.firstIndex(where: { $0.id == id }), downloadGroups[i].cover != cover else { return }
+        if let old = downloadGroups[i].coverURL { ImageDiskCache.removeOffline(for: old) }
+        downloadGroups[i].cover = cover
+        saveGroups()
+        if let url = downloadGroups[i].coverURL { Task { await cacheOfflineImages([url]) } }
     }
 
     // Tracks that another downloaded group also contains are kept.
@@ -160,6 +175,7 @@ final class DownloadManager: ObservableObject {
         case .mix: removeMixSnapshot(Self.itemID(of: group))
         case .album, .playlist, .folder: break
         }
+        if let url = group.coverURL { ImageDiskCache.removeOffline(for: url) }
         saveGroups()
     }
 
@@ -386,6 +402,7 @@ final class DownloadManager: ObservableObject {
         var seen = Set<String>()
         let urls = downloadedTracks.filter { seen.insert($0.image).inserted }.flatMap(Self.thumbnailURLs(for:))
             + savedMixes.values.flatMap(\.offlineImageURLs)
+            + downloadGroups.compactMap(\.coverURL)
         await cacheOfflineImages(urls)
     }
 

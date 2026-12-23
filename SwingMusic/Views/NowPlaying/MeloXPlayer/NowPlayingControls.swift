@@ -1,4 +1,5 @@
 import SwiftUI
+import MediaPlayer
 
 struct NowPlayingProgressControl: View {
     @Environment(PlayerStore.self) private var player
@@ -269,6 +270,44 @@ extension RemoteControl {
             guard let open = device.name.firstIndex(of: "("), device.name.hasSuffix(")") else { return device.name }
             return String(device.name[device.name.index(after: open)..<device.name.index(before: device.name.endIndex)])
         }
+    }
+}
+
+// The phone's own volume, always: the system slider, as in Apple Music. Another device's volume is
+// set in the Play On sheet.
+struct NowPlayingSystemVolume: View {
+    var body: some View {
+        SystemVolumeSlider()
+            .accessibilityLabel("System volume")
+            .foregroundStyle(.white.opacity(0.62))
+            .font(.system(size: 14))
+            .frame(height: 42)
+    }
+}
+
+private final class AlignedSystemVolumeView: MPVolumeView {
+    override func volumeSliderRect(forBounds bounds: CGRect) -> CGRect {
+        bounds
+    }
+}
+
+private struct SystemVolumeSlider: UIViewRepresentable {
+    func makeUIView(context: Context) -> AlignedSystemVolumeView {
+        let volumeView = AlignedSystemVolumeView(frame: CGRect(x: 0, y: 0, width: 200, height: 32))
+        volumeView.backgroundColor = .clear
+        volumeView.showsVolumeSlider = true
+        volumeView.showsRouteButton = false
+        volumeView.tintColor = .white
+        return volumeView
+    }
+
+    func updateUIView(_ volumeView: AlignedSystemVolumeView, context: Context) {
+        volumeView.showsVolumeSlider = true
+        volumeView.tintColor = .white
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: AlignedSystemVolumeView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 200, height: proposal.height ?? 32)
     }
 }
 

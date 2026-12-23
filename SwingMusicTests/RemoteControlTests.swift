@@ -102,3 +102,55 @@ struct RemoteQueueOpsTests {
         #expect(!busy(nil, false, false))
     }
 }
+
+struct TokenRefreshTests {
+    private func jwt(iat: Int, exp: Int) -> String {
+        let payload = Data(#"{"iat":\#(iat),"exp":\#(exp),"sub":{"id":1}}"#.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return "header.\(payload).signature"
+    }
+
+    @Test func aLoadedTrackStillInTheNewQueueKeepsPlaying() {
+        let to = RemoteControl.landing(kept: "t2", hashes: ["t1", "t2"], uids: ["q1", "q2"], playhead: "q1", index: 0)
+        #expect(to.index == 1)
+        #expect(!to.reload)
+    }
+
+    @Test func aLoadedTrackMissingFromTheNewQueueGivesWayToTheSessionTrack() {
+        let to = RemoteControl.landing(kept: "old", hashes: ["t1", "t2", "t3"], uids: ["q1", "q2", "q3"],
+                                       playhead: "q3", index: 0)
+        #expect(to.index == 2)
+        #expect(to.reload)
+    }
+
+    @Test func withNoSessionTrackTheNearestIndexIsLoaded() {
+        let to = RemoteControl.landing(kept: "old", hashes: ["t1", "t2"], uids: ["q1", "q2"], playhead: nil, index: 7)
+        #expect(to.index == 1)
+        #expect(to.reload)
+    }
+
+    @Test func aTokenIsRenewedOnlyPastHalfItsLife() {
+        let token = jwt(iat: 1000, exp: 3000)
+        #expect(!API.pastHalfLife(token, now: Date(timeIntervalSince1970: 1999)))
+        #expect(API.pastHalfLife(token, now: Date(timeIntervalSince1970: 2001)))
+    }
+
+    @Test func anUnreadableTokenIsLeftAlone() {
+        #expect(!API.pastHalfLife("not-a-jwt", now: Date()))
+    }
+}
+
+struct ArtworkSwipeTests {
+    @Test func theCoversInViewAreTheNearestTrackAndItsNeighbours() {
+        #expect(ArtworkSwipe.near(4, count: 10) == [3, 4, 5])
+        #expect(ArtworkSwipe.near(4.4, count: 10) == [3, 4, 5])
+        #expect(ArtworkSwipe.near(4.6, count: 10) == [4, 5, 6])
+        #expect(ArtworkSwipe.near(0, count: 10) == [0, 1])
+        #expect(ArtworkSwipe.near(9.3, count: 10) == [8, 9])
+        // pulled past either end
+        #expect(ArtworkSwipe.near(-0.4, count: 3) == [0, 1])
+        #expect(ArtworkSwipe.near(0, count: 1) == [0])
+        #expect(ArtworkSwipe.near(0, count: 0).isEmpty)
+    }
+}

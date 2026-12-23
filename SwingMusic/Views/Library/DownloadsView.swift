@@ -89,7 +89,7 @@ struct DownloadsView: View {
         case .album:
             NavigationLink(value: Album(stub: realID, title: group.name, image: group.image, date: nil, albumartists: nil)) { groupRow(group) }
         case .playlist:
-            NavigationLink(value: Playlist(stub: realID, name: group.name, image: group.image)) { groupRow(group) }
+            NavigationLink(value: Playlist(stub: realID, name: group.name, image: group.cover)) { groupRow(group) }
         case .mix:
             NavigationLink(value: dm.savedMixes[realID] ?? Mix(stub: realID, title: group.name, image: group.image)) { groupRow(group) }
         case .folder:

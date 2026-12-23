@@ -171,7 +171,7 @@ final class RemoteControl: ObservableObject {
         SystemVolume.shared.$level.dropFirst()
             .sink { [weak self] v in
                 guard let self, isActive, abs(v - volume) > 0.01 else { return }
-                setVolume(v)
+                setVolume(v, own: true)
             }
             .store(in: &cancellables)
     }
@@ -395,7 +395,6 @@ final class RemoteControl: ObservableObject {
             clockOffset = offset
             updateMode()
             Log.info("remote", "sync: pushing local queue (\(playingHere ? "playing" : newer ? "newer" : "server empty"))")
-            await post("/remote/player", ["action": "volume", "value": SystemVolume.shared.value])
             await pushQueue(playedAt: playedAt > 0 ? playedAt + offset : nil)
             return
         }
@@ -429,16 +428,18 @@ final class RemoteControl: ObservableObject {
         let tracks = Dictionary(q.items.map { ($0.uid, $0.track) }, uniquingKeysWith: { a, _ in a })
         let order = (q.order ?? q.items.map(\.uid)).filter { tracks[$0] != nil }
         let local = !player.isController && player.isLoaded
+        var reload = false
         if order.compactMap({ tracks[$0]?.trackhash }) == player.queue.map(\.trackhash) {
             uids = order
         } else {
-            let keptHash = local ? player.current?.trackhash : nil
+            let kept = player.current?.trackhash
             uids = order
             player.queue = order.compactMap { tracks[$0] }
-            if let keptHash, let i = player.queue.firstIndex(where: { $0.trackhash == keptHash }) {
-                player.index = i
-            } else if local {
-                player.index = min(player.index, max(player.queue.count - 1, 0))
+            if local {
+                let to = Self.landing(kept: kept, hashes: player.queue.map(\.trackhash), uids: uids,
+                                      playhead: playhead.uid, index: player.index)
+                player.index = to.index
+                reload = to.reload
             }
         }
         let source = AudioPlayer.PlaySource(token: q.source)
@@ -450,11 +451,23 @@ final class RemoteControl: ObservableObject {
         player.shuffle = q.order != nil
         player.loop = Self.loopMode(q.repeat)
 
-        if local {
+        if reload {
+            let at = currentUID == playhead.uid ? Double(playhead.positionMs) / 1000 : 0
+            player.remoteLoad(player.index, at: at, play: player.playing)
+        } else if local {
             playheadChanged()
         } else {
             showPlayhead()
         }
+    }
+
+    // Where a loaded player lands in a replaced queue: on its own track if that is still there, otherwise
+    // on the session's track (or the nearest index), which has to be loaded in its place.
+    nonisolated static func landing(kept: String?, hashes: [String], uids: [String], playhead: String?,
+                                    index: Int) -> (index: Int, reload: Bool) {
+        if let kept, let i = hashes.firstIndex(of: kept) { return (i, false) }
+        if let playhead, let i = uids.firstIndex(of: playhead) { return (i, true) }
+        return (min(index, max(hashes.count - 1, 0)), true)
     }
 
     private func updateMode() {
@@ -508,7 +521,7 @@ final class RemoteControl: ObservableObject {
             activeReachable = dict?["active_reachable"] as? Bool ?? false
             updateMode()
             // playback moved here: this phone plays at its own volume and tells the others
-            if isActive, !wasActive { setVolume(SystemVolume.shared.value) }
+            if isActive, !wasActive { setVolume(SystemVolume.shared.value, own: true) }
             if dict?["active_reachable"] as? Bool == false, playhead.playing {
                 playhead = Playhead(uid: playhead.uid, positionMs: playhead.positionMs, playing: false,
                                     at: Date().timeIntervalSince1970 + clockOffset)
@@ -661,7 +674,7 @@ final class RemoteControl: ObservableObject {
         activeReachable = true
         playhead = p
         updateMode()
-        setVolume(SystemVolume.shared.value)
+        setVolume(SystemVolume.shared.value, own: true)
         if let uid = p.uid, !uids.contains(uid) { await catchUp(-1) }
         if player.isLoaded, currentUID == p.uid {
             let t = Double(p.positionMs) / 1000
@@ -687,7 +700,9 @@ final class RemoteControl: ObservableObject {
     private func report() {
         // A device playing while no other is active reports too; the server makes it active.
         guard isActive || player.playing, !player.isController, !player.isStarting,
-              currentUID != nil || player.queue.isEmpty else { return }
+              currentUID != nil || player.queue.isEmpty,
+              player.queue.isEmpty || player.current?.trackhash == player.queue[player.index].trackhash
+        else { return }
         lastReportAt = Date()
         lastReportedPlaying = player.playing && player.isAudible
         let body: [String: Any] = [
@@ -723,6 +738,8 @@ final class RemoteControl: ObservableObject {
                                  "uids": uids, "start_index": player.index, "shuffled": player.shuffle]
         if take {
             op["take"] = true
+            // taking the session brings this phone's volume with it
+            op["volume"] = SystemVolume.shared.value
             op["play"] = player.isLoaded && player.playing
             op["position_ms"] = max(0, Int(player.time * 1000))
         } else {
@@ -835,13 +852,14 @@ final class RemoteControl: ObservableObject {
         command("jump", ["uid": uids[i]])
     }
 
-    func setVolume(_ value: Double) {
+    /// `own`: this phone's volume, not a change to the device it controls. The server drops it once playback has moved on.
+    func setVolume(_ value: Double, own: Bool = false) {
         volume = value
         volumeTask?.cancel()
         volumeTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 200_000_000)
             guard !Task.isCancelled else { return }
-            self?.command("volume", ["value": value])
+            self?.command("volume", own ? ["value": value, "own": true] : ["value": value])
         }
     }
 

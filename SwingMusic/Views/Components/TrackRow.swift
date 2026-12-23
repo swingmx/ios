@@ -60,7 +60,33 @@ enum TrackMenuRules {
     }
 }
 
+// A work's composer, above its name.
+struct ComposerLine: View {
+    let name: String
+
+    var body: some View {
+        Text(name)
+            .font(.system(size: 11, weight: .semibold))
+            .tracking(0.8)
+            .textCase(.uppercase)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+    }
+}
+
 struct TrackRow: View {
+    // What a row on a classical album shows in place of the track's own title and artists: a movement's
+    // name, or a whole work when it is a single track.
+    struct WorkText {
+        let title: Text
+        var detail: String? = nil
+        var isWork = false
+        // Shown where a track number would be: a movement's "II".
+        var numeral: String? = nil
+        // The work's own screen, offered in the row's menu.
+        var route: WorkRoute? = nil
+    }
+
     let track: Track
     @Environment(\.trackListContext) private var listContext
     @Environment(\.wideTrackColumns) private var wide
@@ -68,6 +94,7 @@ struct TrackRow: View {
     var num: Int? = nil
     var active: Bool = false
     var showArt: Bool = true
+    var work: WorkText? = nil
     var onTap: () -> Void
 
     // Sizes at the default text size, scaled with the user's text size setting. The .body and
@@ -80,18 +107,18 @@ struct TrackRow: View {
         HStack(spacing: 12) {
             Button(action: onTap) {
                 HStack(spacing: 12) {
-                    if let n = num {
+                    if let n = num.map(String.init) ?? work?.numeral {
                         ZStack {
                             if active && !showArt {
                                 NowPlayingIndicator(color: .appAccent)
                             } else {
-                                Text("\(n)")
+                                Text(n)
                                     .font(.system(size: numberSize, weight: .medium).monospacedDigit())
                                     .foregroundStyle(.secondary)
                                     .fixedSize()
                             }
                         }
-                        .frame(minWidth: 26)
+                        .frame(minWidth: 26, alignment: work == nil ? .center : .leading)
                     }
 
                     if showArt {
@@ -105,25 +132,49 @@ struct TrackRow: View {
                         .frame(width: 46, height: 46)
                     }
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(track.title)
-                            .font(.system(size: titleSize))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .explicitBadge(track.isExplicit)
-                        HStack(spacing: 4) {
-                            downloadIndicator
-                            Text(track.allArtists)
-                                .font(.system(size: detailSize))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                    if let work {
+                        VStack(alignment: .leading, spacing: 3) {
+                            work.title
+                                .font(.system(size: titleSize, weight: work.isWork ? .semibold : .regular))
+                                .foregroundStyle(active ? Color.appAccent : .primary)
+                                .lineLimit(work.isWork ? nil : 1)
+                                .multilineTextAlignment(.leading)
+                            if let detail = work.detail {
+                                Text(detail)
+                                    .font(.system(size: detailSize - 1))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
-                    }
-
-                    if wide {
-                        wideColumns
-                    } else {
                         Spacer(minLength: 8)
+                        downloadIndicator
+                        // On a phone the name needs the width more than the track's length does.
+                        if sizeClass != .compact {
+                            Text(Duration.seconds(track.duration).formatted(.time(pattern: .minuteSecond)))
+                                .font(.system(size: detailSize).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(track.title)
+                                .font(.system(size: titleSize))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .explicitBadge(track.isExplicit)
+                            HStack(spacing: 4) {
+                                downloadIndicator
+                                Text(track.allArtists)
+                                    .font(.system(size: detailSize))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        if wide {
+                            wideColumns
+                        } else {
+                            Spacer(minLength: 8)
+                        }
                     }
                 }
                 .contentShape(Rectangle())
@@ -131,6 +182,9 @@ struct TrackRow: View {
             .buttonStyle(.plain)
 
             Menu {
+                if let route = work?.route {
+                    Button { state.navigationTarget = .work(route) } label: { Label("View Work", systemImage: "music.note.list") }
+                }
                 TrackMenuItems(track: track)
             } label: {
                 Image(systemName: "ellipsis")
@@ -142,7 +196,8 @@ struct TrackRow: View {
             // rows low on screen open upward, and iOS would list the items bottom to top
             .menuOrder(.fixed)
         }
-        .padding(.horizontal, DetailLayout.inset).padding(.vertical, 8)
+        // A movement is a single line, so its row is as short as the menu button allows.
+        .padding(.horizontal, DetailLayout.inset).padding(.vertical, work?.isWork == false ? 1 : 8)
         .pullActions(
             leading: PullAction(label: "Add to queue", icon: "text.badge.plus", armedColor: .green) {
                 AudioPlayer.shared.addLast(track)
@@ -153,6 +208,7 @@ struct TrackRow: View {
 
 
     @Environment(AppState.self) var state
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     // Column widths on wide screens.
     static let albumColumn: CGFloat = 220

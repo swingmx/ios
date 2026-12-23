@@ -487,33 +487,22 @@ struct NowPlayingView: View {
                 let estimated = Self.estimatedArtworkFrame(in: overlayProxy.size)
                 let frame = portraitArtworkFrame.width > 0 ? portraitArtworkFrame : estimated
                 if frame.width > 0 {
-                    NowPlayingPortraitArtwork(
+                    NowPlayingArtworkCarousel(
                         song: song,
-                        isArtworkPage: page == .artwork,
-                        cornerRadius: page == .artwork ? 12 : 9
-                    )
-                    .frame(
-                        width: frame.width,
-                        height: frame.height
-                    )
-                    .contentShape(.rect)
-                    .onTapGesture {
-                        if page == .artwork {
-                            guard let t = AudioPlayer.shared.current else { return }
-                            appState.navigationTarget = .album(Album(stub: t.albumhash, title: t.album, image: t.image, date: t.date, albumartists: t.albumartists))
-                            return
-                        }
-                        withAnimation(
-                            accessibilityReduceMotion
-                                ? nil
-                                : NowPlayingPageTransition.selectionAnimation(
-                                    from: page,
-                                    to: .artwork
-                                )
-                        ) {
-                            page = .artwork
-                        }
+                        size: frame.size,
+                        step: overlayProxy.size.width,
+                        isEnabled: page == .artwork,
+                        onTap: artworkTapped
+                    ) { song, isCurrent in
+                        NowPlayingPortraitArtwork(
+                            song: song,
+                            isArtworkPage: page == .artwork,
+                            cornerRadius: page == .artwork ? 12 : 9,
+                            isTransitionTarget: isCurrent
+                        )
                     }
+                    .contentShape(.rect)
+                    .onTapGesture(perform: artworkTapped)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel(page == .artwork ? "Open album" : "Back to artwork")
                     .position(
@@ -538,6 +527,24 @@ struct NowPlayingView: View {
         .coordinateSpace(
             name: NowPlayingPortraitCoordinateSpace.name
         )
+    }
+
+    private func artworkTapped() {
+        if page == .artwork {
+            guard let t = AudioPlayer.shared.current else { return }
+            appState.navigationTarget = .album(Album(stub: t.albumhash, title: t.album, image: t.image, date: t.date, albumartists: t.albumartists))
+            return
+        }
+        withAnimation(
+            accessibilityReduceMotion
+                ? nil
+                : NowPlayingPageTransition.selectionAnimation(
+                    from: page,
+                    to: .artwork
+                )
+        ) {
+            page = .artwork
+        }
     }
 
     @ViewBuilder

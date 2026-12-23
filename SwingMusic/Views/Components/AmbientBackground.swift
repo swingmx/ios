@@ -19,6 +19,10 @@ struct AmbientBackground: View {
                         .resizable()
                         .frame(width: geo.size.width, height: Self.height)
                         .frame(maxHeight: .infinity, alignment: .top)
+                        // Each image is a view of its own, so one fades out over the other as two
+                        // layers. Changing the image in place made every frame of the fade get drawn
+                        // on the main thread, which froze the app when tracks changed quickly.
+                        .id(rendered)
                         .transition(.opacity)
 
                     LinearGradient(

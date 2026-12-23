@@ -198,8 +198,7 @@ final class API {
             base = candidate
             do {
                 let res: AuthResponse = try await post("/auth/login", body: B(username: user, password: pass))
-                guard let t = res.accesstoken else { throw APIError.unauthorized }
-                token = t
+                try signIn(res)
                 return
             } catch APIError.network(let e) {
                 lastError = APIError.network(e)
@@ -214,8 +213,7 @@ final class API {
             base = candidate
             do {
                 let res: AuthResponse = try await get("/auth/pair", q: ["code": code])
-                guard let t = res.accesstoken else { throw APIError.unauthorized }
-                token = t
+                try signIn(res)
                 return
             } catch APIError.network(let e) {
                 lastError = APIError.network(e)
@@ -224,7 +222,42 @@ final class API {
         throw lastError
     }
 
-    func logout() { token = nil }
+    func logout() {
+        token = nil
+        Keychain.set(nil, for: "refresh")
+    }
+
+    private func signIn(_ res: AuthResponse) throws {
+        guard let t = res.accesstoken else { throw APIError.unauthorized }
+        token = t
+        Keychain.set(res.refreshtoken, for: "refresh")
+    }
+
+    /// Renews the session once the token is past half its life. The refresh token expires together with
+    /// the access token, so waiting for a 401 would be too late.
+    func refreshTokenIfDue() async {
+        let server = base
+        guard let t = token, Self.pastHalfLife(t, now: Date()), let refresh = Keychain.get("refresh"),
+              let url = URL(string: server + "/auth/refresh") else { return }
+        var r = URLRequest(url: url)
+        r.httpMethod = "POST"
+        r.setValue("Bearer \(refresh)", forHTTPHeaderField: "Authorization")
+        // A failure keeps the current session; the next launch tries again.
+        guard let res: AuthResponse = try? await exec(r), base == server, authed else { return }
+        try? signIn(res)
+    }
+
+    /// Whether a JWT is more than halfway between its issue and expiry times.
+    static func pastHalfLife(_ jwt: String, now: Date) -> Bool {
+        let parts = jwt.split(separator: ".")
+        guard parts.count == 3 else { return false }
+        var b64 = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        b64 += String(repeating: "=", count: (4 - b64.count % 4) % 4)
+        guard let data = Data(base64Encoded: b64),
+              let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let iat = claims["iat"] as? Double, let exp = claims["exp"] as? Double else { return false }
+        return now.timeIntervalSince1970 > (iat + exp) / 2
+    }
 
     private func auth(_ r: inout URLRequest) {
         if let t = token { r.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }

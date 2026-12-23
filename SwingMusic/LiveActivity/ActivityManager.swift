@@ -47,11 +47,11 @@ final class ActivityManager {
     }
 
     func updateImage(_ data: Data) async {
-        let compressed: Data? = {
+        let compressed: Data? = await Task.detached(priority: .utility) {
             guard let img = UIImage(data: data) else { return nil }
             let thumb = img.preparingThumbnail(of: CGSize(width: 80, height: 80)) ?? img
             return thumb.jpegData(compressionQuality: 0.5)
-        }()
+        }.value
         let imageData = compressed ?? data
 
         if let a = activity {

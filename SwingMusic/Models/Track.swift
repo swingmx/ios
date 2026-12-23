@@ -21,6 +21,16 @@ struct Track: Codable, Identifiable, Equatable, Hashable {
     let explicit: Bool?
     // As of when the track was fetched; AppState.isTrackFavorite also accounts for later changes.
     let isFavorite: Bool?
+    // A movement's name within its work ("II. Largo"), sent with a classical album's works.
+    let movementTitle: String?
+    // The same in two parts ("II" and "Largo"), sent with a work's recording.
+    let movementNumber: String?
+    let movementName: String?
+    let isClassical: Bool?
+    // The work this movement belongs to, added once the track is queued (see AudioPlayer.indexWorks).
+    var work: QueueWork? = nil
+    // How search labels a classical track: as a movement of its work.
+    var classical: SearchMovement? = nil
 
     var isExplicit: Bool { explicit == true }
     var artist: String { artists?.first?.name ?? "Unknown Artist" }
@@ -39,7 +49,12 @@ struct Track: Codable, Identifiable, Equatable, Hashable {
         case trackno = "track"
         case disc, date, bitrate, genres, artists, albumartists, artisthashes, color, blurhash, explicit
         case isFavorite = "is_favorite"
-        case extra
+        case movementTitle = "movement_title"
+        case movementNumber = "movement_number"
+        case movementName = "movement_name"
+        case isClassical = "is_classical"
+        case work = "queue_work"
+        case classical, extra
     }
 
     init(from decoder: Decoder) throws {
@@ -74,6 +89,12 @@ struct Track: Codable, Identifiable, Equatable, Hashable {
         }
         explicit = ex
         isFavorite = try? c.decode(Bool.self, forKey: .isFavorite)
+        movementTitle = try? c.decode(String.self, forKey: .movementTitle)
+        movementNumber = try? c.decode(String.self, forKey: .movementNumber)
+        movementName = try? c.decode(String.self, forKey: .movementName)
+        isClassical = try? c.decode(Bool.self, forKey: .isClassical)
+        work = try? c.decode(QueueWork.self, forKey: .work)
+        classical = try? c.decode(SearchMovement.self, forKey: .classical)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -97,6 +118,113 @@ struct Track: Codable, Identifiable, Equatable, Hashable {
         try c.encodeIfPresent(blurhash, forKey: .blurhash)
         try c.encodeIfPresent(explicit, forKey: .explicit)
         try c.encodeIfPresent(isFavorite, forKey: .isFavorite)
+        try c.encodeIfPresent(movementTitle, forKey: .movementTitle)
+        try c.encodeIfPresent(movementNumber, forKey: .movementNumber)
+        try c.encodeIfPresent(movementName, forKey: .movementName)
+        try c.encodeIfPresent(isClassical, forKey: .isClassical)
+        try c.encodeIfPresent(work, forKey: .work)
+    }
+}
+
+// The work a queued movement belongs to, as the queue and Now Playing name it.
+struct QueueWork: Codable {
+    let workhash: String
+    let name: String
+    var nickname: String? = nil
+    var catalogue: String? = nil
+    var composer: String? = nil
+    var composerHash: String? = nil
+    var movementTitle: String? = nil
+    var movementName: String? = nil
+
+    // "Symphony No. 3 “Eroica”", or with its catalogue number when it has no nickname.
+    var title: String {
+        nickname.map { "\(name) “\($0)”" } ?? [name, catalogue].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+extension Track {
+    // A queued movement's two lines, by the web client's rule: its name, then its composer's surname
+    // and its work. A movement that is the whole work takes the work as its name.
+    var workLines: (title: String, detail: String)? {
+        guard let work else { return nil }
+        let workName = work.title
+        let movement = work.movementTitle ?? ""
+        let whole = isWholeWork
+        let name = whole ? workName : (work.movementName ?? movement)
+        let detail = [work.composer.map(Track.surname), whole ? nil : workName].compactMap { $0 }
+        return (name.isEmpty ? title : name, detail.isEmpty ? allArtists : detail.joined(separator: " · "))
+    }
+
+    // A track that is its whole work, not one movement of it: its movement title reads the same as
+    // the work's name without case, accents or punctuation ("Fur Elise" and "Für Elise").
+    var isWholeWork: Bool {
+        func key(_ text: String) -> String {
+            String(text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+                .filter { $0.isLetter || $0.isNumber })
+        }
+        guard let work, let movement = work.movementTitle, !movement.isEmpty else { return false }
+        return key(movement) == key(work.name)
+    }
+
+    // "Ludwig van Beethoven" → "Beethoven", "Johann Strauss Jr" → "Strauss Jr".
+    static func surname(_ name: String) -> String {
+        let words = name.replacingOccurrences(of: ",", with: " ").split(separator: " ")
+        var end = words.count
+        while end > 1, ["jr", "jr.", "sr", "sr.", "ii", "iii", "iv"].contains(words[end - 1].lowercased()) { end -= 1 }
+        return words.suffix(from: max(end - 1, 0)).joined(separator: " ")
+    }
+
+    // These tracks with the works they are movements of noted on them.
+    static func stamped(_ tracks: [Track], with works: [ClassicalWork]) -> [Track] {
+        var byTrack = [String: QueueWork]()
+        for work in works {
+            guard let workhash = work.workhash else { continue }
+            for m in work.movements {
+                byTrack[m.trackhash] = QueueWork(
+                    workhash: workhash, name: work.name, nickname: work.nickname ?? work.subtitle,
+                    catalogue: work.catalogueIds?.first?.name, composer: work.composer,
+                    composerHash: work.composerHash, movementTitle: m.movementTitle, movementName: m.movementName)
+            }
+        }
+        return tracks.map { track in
+            guard let work = byTrack[track.trackhash] else { return track }
+            var track = track
+            track.work = work
+            return track
+        }
+    }
+
+    // Where the queue shows a work's header, as the web client does: above every run of its movements,
+    // even a run of one, so a movement moved away from its work takes a header of its own with it.
+    // Two runs have none: one that carries on from the playing track, since Now Playing already names
+    // the work, and a single track that is its whole work, whose row is named as the work.
+    // `grouped` are the movements under a header or carrying on from the playing track, whose rows
+    // then leave the work out.
+    static func workRuns(_ queue: [Track], current: Int) -> (heads: Set<Int>, grouped: Set<Int>) {
+        var heads = Set<Int>(), grouped = Set<Int>()
+        func hash(_ i: Int) -> String? { queue.indices.contains(i) ? queue[i].work?.workhash : nil }
+        for i in queue.indices where i != current {
+            guard let work = hash(i) else { continue }
+            let alone = work != hash(i - 1) && (work != hash(i + 1) || i + 1 == current)
+            if alone, queue[i].isWholeWork { continue }
+            grouped.insert(i)
+            if work != hash(i - 1) { heads.insert(i) }
+        }
+        return (heads, grouped)
+    }
+
+    // The same tracks with their works in a new order: each work's movements stay together, in order.
+    static func shufflingWorks(_ tracks: [Track]) -> [Track] {
+        var runs: [[Track]] = []
+        for track in tracks {
+            if let hash = track.work?.workhash, runs.last?.last?.work?.workhash == hash {
+                runs[runs.count - 1].append(track)
+            } else {
+                runs.append([track])
+            }
+        }
+        return runs.shuffled().flatMap { $0 }
     }
 }
 
@@ -249,6 +377,8 @@ struct PlaylistImage: Codable, Hashable {
 
     private enum CodingKeys: String, CodingKey { case image }
 
+    init(image: String?) { self.image = image }
+
     // /playlists sends {"image": "<hash>.webp", "color": …}; the home feed sends just "<hash>.webp".
     init(from decoder: Decoder) throws {
         if let hash = try? decoder.singleValueContainer().decode(String.self) {
@@ -313,9 +443,204 @@ struct Playlist: Codable, Identifiable, Hashable {
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
+// A work on a classical album. Only its name and movements are certain; the server leaves out what it
+// doesn't know.
+struct ClassicalWork: Codable {
+    let name: String
+    let movements: [Track]
+    var composer: String? = nil
+    var nickname: String? = nil
+    var subtitle: String? = nil
+    var excerpt: String? = nil
+    var arrangement: String? = nil
+    var catalogueIds: [CatalogueID]? = nil
+    var duration: Int? = nil
+    var workhash: String? = nil
+    var composerHash: String? = nil
+
+    struct CatalogueID: Codable { let name: String }
+
+    enum CodingKeys: String, CodingKey {
+        case name, movements, composer, nickname, subtitle, excerpt, arrangement, duration, workhash
+        case catalogueIds = "catalogue_ids"
+        case composerHash = "composer_hash"
+    }
+}
+
+// Someone credited on a recording, or listed on a composer's or performer's page: with their roles,
+// and how many works or albums they share with the page's person, as far as the server says.
+struct Performer: Codable {
+    let name: String
+    let artisthash: String
+    var roles: String? = nil
+    var works: Int? = nil
+    var albums: Int? = nil
+}
+
+// A work as a row on a composer's or performer's page.
+struct WorkRow: Decodable, Identifiable {
+    let workhash: String
+    let name: String
+    var albumhash: String?
+    var nickname: String?
+    var subtitle: String?
+    // The tile's text: the work's first catalogue number, else initials.
+    var mark: String?
+    var meta: String?
+    // A performer's page names each work's composer.
+    var composer: String?
+    var yearComposed: Int?
+    var recordingCount: Int?
+
+    var id: String { workhash }
+
+    enum CodingKeys: String, CodingKey {
+        case workhash, name, albumhash, nickname, subtitle, mark, meta, composer
+        case yearComposed = "year_composed"
+        case recordingCount = "recording_count"
+    }
+}
+
+// What the artist endpoint sends for a composer or performer, in place of an artist and tracks.
+struct ClassicalPerson: Decodable {
+    let artisthash: String
+    let name: String
+    // "composer" or "performer".
+    let type: String
+    var image: String?
+    var kicker: [String]?
+    var years: String?
+    var chips: [String]?
+    // The server's pick from the tile palette; a performer has none.
+    var tint: Int?
+    var bio: String?
+    var wikipediaUrl: String?
+    var workCount: Int?
+    var albumCount: Int?
+    var isFavorite: Bool?
+    var works: [WorkRow]?
+    var worksTotal: Int?
+    // What the works can be narrowed by, and the query key that does it: a composer's by category,
+    // a performer's by composer.
+    var filters: [Filter]?
+    var filterKey: String?
+    var interpreters: [Performer]?
+    var composers: [Performer]?
+    var performsWith: [Performer]?
+
+    struct Filter: Decodable, Hashable {
+        let name: String
+        let slug: String
+    }
+
+    var isComposer: Bool { type == "composer" }
+
+    enum CodingKeys: String, CodingKey {
+        case artisthash, name, type, image, kicker, years, chips, tint, bio, works, filters, interpreters, composers
+        case wikipediaUrl = "wikipedia_url"
+        case workCount = "work_count"
+        case albumCount = "album_count"
+        case isFavorite = "is_favorite"
+        case worksTotal = "works_total"
+        case filterKey = "filter_key"
+        case performsWith = "performs_with"
+    }
+}
+
+// Opens the full list of a person's works.
+struct PersonWorksRoute: Hashable {
+    let person: ClassicalPerson
+    static func == (a: Self, b: Self) -> Bool { a.person.artisthash == b.person.artisthash }
+    func hash(into hasher: inout Hasher) { hasher.combine(person.artisthash) }
+}
+
+// A person's works, all of them or those a filter leaves.
+struct PersonWorks: Decodable {
+    let works: [WorkRow]
+}
+
+// What a work's screen opens: the work, and the album whose recording of it to show. Without an album
+// the server picks a recording.
+struct WorkRoute: Hashable {
+    let workhash: String
+    var albumhash: String? = nil
+}
+
+// A work as a card with a tile, as the server sends it for the home page.
+struct WorkCardItem: Decodable, Hashable {
+    let workhash: String
+    var albumhash: String?
+    var tint: Int?
+    var mark: String?
+    var label: String?
+    let name: String
+    var nickname: String?
+    var subtitle: String?
+    var byline: String?
+}
+
+// A work with one recording of it. Only its name and hash are certain.
+struct WorkDetail: Decodable {
+    let name: String
+    let workhash: String
+    var composerHash: String?
+    var composer: String?
+    var nickname: String?
+    var subtitle: String?
+    var key: String?
+    var dedication: String?
+    var instrumentation: String?
+    var catalogueIds: [ClassicalWork.CatalogueID]?
+    var duration: Int?
+    var isFavorite: Bool?
+    var yearComposed: Int?
+    var yearPublished: Int?
+    var instruments: [String]?
+    var otherRecordings: [OtherRecording]?
+    var recording: Recording?
+
+    struct Recording: Decodable {
+        let albumhash: String
+        let album: AlbumInfo
+        let movements: [Track]
+        var performers: [Performer]?
+    }
+
+    struct AlbumInfo: Decodable {
+        let title: String
+        var image: String?
+        var year: Int?
+    }
+
+    // The same work on another album.
+    struct OtherRecording: Decodable {
+        let album: String
+        let albumhash: String
+        let workhash: String
+        var image: String?
+        var byline: String?
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name, workhash, composer, nickname, subtitle, key, dedication, instrumentation, duration
+        case composerHash = "composer_hash"
+        case instruments, recording
+        case catalogueIds = "catalogue_ids"
+        case isFavorite = "is_favorite"
+        case yearComposed = "year_composed"
+        case yearPublished = "year_published"
+        case otherRecordings = "other_recordings"
+    }
+}
+
 struct AlbumDetail: Codable {
     let info: Album
+    // For a classical album these are its works' movements in order: the server sends no tracks then.
     let tracks: [Track]
+    var copyright: String? = nil
+    // Classical albums only.
+    var works: [ClassicalWork]? = nil
+    var performers: [Performer]? = nil
     var listening: Listening? = nil
     // The same album's other editions by the same artist, as cards.
     var otherVersions: [Album]? = nil
@@ -323,7 +648,7 @@ struct AlbumDetail: Codable {
     var moreFrom: [String: [Album]]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case info, tracks, listening
+        case info, tracks, copyright, works, performers, listening
         case otherVersions = "other_versions"
         case moreFrom = "more_from"
     }
@@ -344,7 +669,11 @@ extension AlbumDetail {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         info = try c.decode(Album.self, forKey: .info)
-        tracks = try c.decode([Track].self, forKey: .tracks)
+        let plain = try c.decode([Track].self, forKey: .tracks)
+        works = try? c.decodeIfPresent([ClassicalWork].self, forKey: .works)
+        tracks = plain.isEmpty ? (works ?? []).flatMap(\.movements) : plain
+        copyright = try? c.decodeIfPresent(String.self, forKey: .copyright)
+        performers = try? c.decodeIfPresent([Performer].self, forKey: .performers)
         listening = try? c.decodeIfPresent(Listening.self, forKey: .listening)
         otherVersions = (try? c.decodeIfPresent([LossyAlbum].self, forKey: .otherVersions))?.compactMap(\.album)
         moreFrom = (try? c.decodeIfPresent([String: [LossyAlbum]].self, forKey: .moreFrom))?
@@ -392,6 +721,8 @@ struct Listening: Codable, Hashable {
     let rank: Rank?
     let topAlbum: Top?
     let topTrack: Top?
+    // A composer's or performer's most played work.
+    var topWork: Top? = nil
 
     struct Rank: Codable, Hashable {
         let position: Int
@@ -410,6 +741,7 @@ struct Listening: Codable, Hashable {
         case lastplayedAgo = "lastplayed_ago"
         case topAlbum = "top_album"
         case topTrack = "top_track"
+        case topWork = "top_work"
     }
 }
 
@@ -418,11 +750,20 @@ struct ArtistDetail: Decodable {
     let tracks: [Track]
     let listening: Listening?
     let albumSections: [ArtistAlbumSection]
+    // Set for a composer or performer, whose page the server sends flat, without an artist or tracks.
+    var person: ClassicalPerson? = nil
 
     enum CodingKeys: String, CodingKey { case artist, tracks, listening, albums }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        artist = try c.decode(Artist.self, forKey: .artist)
+        if c.contains(.artist) {
+            artist = try c.decode(Artist.self, forKey: .artist)
+        } else {
+            let p = try ClassicalPerson(from: decoder)
+            person = p
+            artist = Artist(artisthash: p.artisthash, name: p.name, image: p.image ?? "", trackcount: nil,
+                            albumcount: p.albumCount, duration: nil, genres: nil, color: nil, isFavorite: p.isFavorite)
+        }
         tracks = (try? c.decode([Track].self, forKey: .tracks)) ?? []
         listening = try? c.decode(Listening.self, forKey: .listening)
         let artisthash = artist.artisthash
@@ -433,13 +774,17 @@ struct ArtistDetail: Decodable {
 }
 
 private struct ArtistAlbumGroups: Decodable {
+    // A composer's or performer's classical albums, which come first.
+    let classical: [Album]?
     let albums: [Album]?
     let singles_and_eps: [Album]?
     let appearances: [Album]?
     let compilations: [Album]?
 
     var sections: [ArtistAlbumSection] {
-        [("Albums", albums), ("Singles & EPs", singles_and_eps), ("Appearances", appearances), ("Compilations", compilations)]
+        // With nothing else to set them apart, classical albums are just "Albums", as in the web client.
+        let others = [albums, singles_and_eps, appearances, compilations].contains { !($0 ?? []).isEmpty }
+        return [(others ? "Classical Albums" : "Albums", classical), ("Albums", albums), ("Singles & EPs", singles_and_eps), ("Appearances", appearances), ("Compilations", compilations)]
             .compactMap { title, list in
                 guard let list, !list.isEmpty else { return nil }
                 return ArtistAlbumSection(title: title, albums: list)
@@ -551,6 +896,31 @@ struct SearchResult: Codable {
     let albums: [Album]?
     let artists: [Artist]?
     let top_result: TopResult?
+    // Sent in place of tracks when works match.
+    var works: [WorkTileRow]? = nil
+}
+
+// A classical track's search row: its composer, movement title, and the work it is from.
+struct SearchMovement: Decodable, Hashable {
+    var composer: String?
+    var title: String?
+    var sub: String?
+}
+
+// A work as a search row with a tile, on one recording.
+struct WorkTileRow: Codable, Identifiable, Hashable {
+    let workhash: String
+    var albumhash: String?
+    var tint: Int?
+    var mark: String?
+    var composer: String?
+    let name: String
+    var nickname: String?
+    var subtitle: String?
+    var catalogue: String?
+    var movement_count: Int?
+
+    var id: String { workhash }
 }
 
 struct TopResult: Codable, Hashable {
@@ -562,13 +932,31 @@ struct TopResult: Codable, Hashable {
     let title: String?
     let image: String?
     let color: String?
+    // A classical result: "composer" and "performer" are people, "work" and "movement" are on a recording.
+    var workhash: String? = nil
+    var tint: Int? = nil
+    var mark: String? = nil
+    var composer: String? = nil
+    var work: String? = nil
+    var nickname: String? = nil
+    var subtitle: String? = nil
+    var catalogue: String? = nil
+    var duration: Int? = nil
+    var years: String? = nil
+    var era: String? = nil
+    var work_count: Int? = nil
+    var track_count: Int? = nil
+    var album_count: Int? = nil
+    var movement_count: Int? = nil
+    var recording_count: Int? = nil
+    var track: Track? = nil
 
     var displayName: String { name ?? title ?? "" }
-    var subtitle: String { type.capitalized }
 }
 
 struct AuthResponse: Codable {
     let accesstoken: String?
+    var refreshtoken: String? = nil
     let msg: String?
 }
 
@@ -626,11 +1014,11 @@ extension Folder {
 }
 
 extension Playlist {
-    init(stub id: String, name: String, image: String?) {
+    init(stub id: String, name: String, image: String?, images: [PlaylistImage]? = nil) {
         self.id = id
         self.name = name
         self.image = image
-        self.images = nil
+        self.images = images
         self.trackcount = 0
         self.duration = 0
         self.pinned = false
@@ -792,6 +1180,7 @@ enum HomeItem: Identifiable, Hashable {
     case library(LibraryItem)
     case folder(Folder)
     case collection(MusicCollection)
+    case work(WorkCardItem)
 
     var id: String {
         switch self {
@@ -804,6 +1193,7 @@ enum HomeItem: Identifiable, Hashable {
         case .library: "library"
         case .folder(let f): "fo:\(f.path)"
         case .collection(let c): "co:\(c.id)"
+        case .work(let w): "wk:\(w.workhash)"
         }
     }
 
@@ -819,6 +1209,7 @@ enum HomeItem: Identifiable, Hashable {
         case "favorite": return (try? d.decode(FavoritesItem.self, from: json)).map(HomeItem.favorites)
         case "library": return (try? d.decode(LibraryItem.self, from: json)).map(HomeItem.library)
         case "collection": return (try? d.decode(MusicCollection.self, from: json)).map(HomeItem.collection)
+        case "work": return (try? d.decode(WorkCardItem.self, from: json)).map(HomeItem.work)
         case "folder":
             // Sent as {path, count}: the name is the path's last component.
             guard let f = try? d.decode(Folder.self, from: json), !f.path.isEmpty else { return nil }

@@ -11,6 +11,8 @@ enum DetailLayout {
 struct DetailPlayButtons: View {
     let play: () -> Void
     let shuffle: () -> Void
+    // The second button, for a screen where shuffling makes no sense.
+    var second = (title: "Shuffle", icon: "shuffle")
     @Environment(\.detailTint) private var tint
 
     var body: some View {
@@ -26,7 +28,7 @@ struct DetailPlayButtons: View {
             .buttonStyle(DetailButtonStyle(prominent: true, accent: tint ?? .appAccent))
 
             Button(action: shuffle) {
-                Label("Shuffle", systemImage: "shuffle")
+                Label(second.title, systemImage: second.icon)
                     .fontWeight(.semibold)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
@@ -203,6 +205,10 @@ struct StatsRow: View {
                         card(image: album.image, value: album.title,
                              text: "top album (\(Self.time(album.playduration)))")
                     }
+                    if let work = listening.topWork {
+                        card(icon: "music.quarternote.3", value: work.title,
+                             text: "top work (\(Self.time(work.playduration)))")
+                    }
                     if let track = listening.topTrack {
                         card(image: track.image, value: track.title,
                              text: "top track (\(Self.time(track.playduration)))")
@@ -215,7 +221,7 @@ struct StatsRow: View {
 
     private func rankCard(_ rank: Listening.Rank) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(rank.of == "albums" ? "Album rank" : "Artist rank")
+            Text(rank.of == "albums" ? "Album rank" : rank.of == "composers" ? "Composer rank" : "Artist rank")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)

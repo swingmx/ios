@@ -1,8 +1,8 @@
 typealias Song = Track
 
 extension Track {
-    var name: String { title }
-    var artistText: String { allArtists }
+    var name: String { workLines?.title ?? title }
+    var artistText: String { workLines?.detail ?? allArtists }
 }
 
 extension Track {

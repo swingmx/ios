@@ -68,11 +68,15 @@ struct NowPlayingLandscapeView: View {
 
     private func playerColumn(cover: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ArtworkImage(url: song.largeArtworkURL, cornerRadius: 12)
-                .overlay {
-                    MotionArtworkOverlay(albumhash: song.albumhash, isPlaying: player.isPlaying, cornerRadius: 12)
-                }
-                .frame(width: cover, height: cover)
+            NowPlayingArtworkCarousel(song: song, size: CGSize(width: cover, height: cover), step: cover + 16,
+                                      clipped: true) { song, isCurrent in
+                ArtworkImage(url: song.largeArtworkURL, cornerRadius: 12)
+                    .overlay {
+                        if isCurrent {
+                            MotionArtworkOverlay(albumhash: song.albumhash, isPlaying: player.isPlaying, cornerRadius: 12)
+                        }
+                    }
+            }
                 .scaleEffect(player.isPlaying || !settings.shrinksPausedArtwork ? 1 : 0.9)
                 .shadow(
                     color: .black.opacity(player.isPlaying ? 0.32 : 0.18),
@@ -90,6 +94,9 @@ struct NowPlayingLandscapeView: View {
 
             transportRow
                 .padding(.top, 14)
+
+            NowPlayingSystemVolume()
+                .padding(.top, 18)
 
         }
     }
