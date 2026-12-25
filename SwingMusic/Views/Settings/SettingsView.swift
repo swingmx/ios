@@ -134,6 +134,9 @@ struct SettingsView: View {
                             Text("Works out the depth of each cover on this iPhone, without the server. Once per album.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            Text("Depth model: Depth Anything V2 Small, [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
                         }
                     }
                 }
